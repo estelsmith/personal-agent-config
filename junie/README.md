@@ -16,9 +16,12 @@ Rather than editing one large `~/.junie/AGENTS.md` file by hand, I keep unrelate
 
 Static files and skills sync through `junie/manifest`, while `~/.junie/AGENTS.md` is built on install by stitching every non-empty `*.md` file in `junie/rules/` together in alphabetical order. Simple is better.
 
-### Custom Gemini Models (`~/.junie/models/`)
+### Custom LiteLLM & Gemini Models (`~/.junie/models/`)
 
-If you add custom Gemini profiles under `~/.junie/models/` (like `gemini-ladder.json` and `litellm-gemini-4-hydrogen-*.json`, currently managed outside this repo), set `apiType: "Google"` instead of `OpenAICompletion`. LiteLLM's OpenAI chat endpoint tacks thought signatures onto tool call IDs, which breaks Junie's subagent spawning (`/task-dispatcher`). Keeping `apiType: "Google"` avoids that, and [`litellm-proxy`](../litellm-proxy/README.md) patches both complexity routing and `reasoning_effort` (`thinkingConfig`) propagation for native Google payloads.
+Custom model profiles under `~/.junie/models/` are currently managed outside this repo. Two details matter when adding or editing them:
+
+- **Gemini `apiType`:** Set `apiType: "Google"` instead of `OpenAICompletion` for Gemini profiles (like `gemini-ladder.json` and `litellm-gemini-4-hydrogen-*.json`). LiteLLM's OpenAI chat endpoint tacks thought signatures onto tool call IDs, which breaks Junie's subagent spawning (`/task-dispatcher`). Keeping `apiType: "Google"` avoids that, and [`litellm-proxy`](../litellm-proxy/README.md) patches both complexity routing and `reasoning_effort` (`thinkingConfig`) propagation for native Google payloads.
+- **Session ID header:** Add `"extraHeaders": { "x-litellm-session-id": "${JUNIE_LITELLM_SESSION_ID}" }` to LiteLLM profiles so [`safehouse`](../safehouse/README.md) launches group all turns and subagents under one `session_id` in `LiteLLM_SpendLogs`. Keep `JUNIE_LITELLM_SESSION_ID=""` in `~/.bash_profile` (synced by `bin/install litellm-proxy`) so unsandboxed Junie runs don't fail profile loading when the variable would otherwise be unset.
 
 ## Quick Start
 

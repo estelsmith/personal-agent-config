@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Helpers to check and sync `LITELLM_MASTER_KEY` between `.env` and `~/.bash_profile`.
+"""Helpers to check and sync managed LiteLLM exports in `~/.bash_profile`.
 
-`junie-safehouse` passes `LITELLM_MASTER_KEY` into the sandbox from the
-caller's shell env, so keeping `~/.bash_profile` in sync with `.env` keeps
-clients and the Compose stack using the same key.
+`junie-safehouse` forwards `LITELLM_MASTER_KEY` from the caller's shell env and
+mints a per-session `JUNIE_LITELLM_SESSION_ID`. Keeping `JUNIE_LITELLM_SESSION_ID=""`
+in `~/.bash_profile` prevents unsandboxed Junie runs from failing profile load when
+`${JUNIE_LITELLM_SESSION_ID}` is unset.
 """
 
 from __future__ import annotations
@@ -17,9 +18,18 @@ import tempfile
 from pathlib import Path
 
 
-EXPORT_LINE_RE = re.compile(
-    r"^(?P<indent>[ \t]*)export[ \t]+LITELLM_MASTER_KEY(?:=(?P<rhs>.*)|[ \t]*(?:#.*)?)?$"
-)
+def _export_line_re(var_name: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"^(?P<indent>[ \t]*)export[ \t]+{re.escape(var_name)}(?:=(?P<rhs>.*)|[ \t]*(?:#.*)?)?$"
+    )
+
+
+def _format_value(value: str) -> str:
+    return '""' if value == "" else shlex.quote(value)
+
+
+def _format_export_line(var_name: str, value: str) -> str:
+    return f"export {var_name}={_format_value(value)}"
 
 
 def parse_dotenv(path: Path) -> dict[str, str]:
@@ -92,8 +102,15 @@ def _validate_profile_target(profile_path: Path) -> str | None:
     return None
 
 
+def _managed_exports(master_key: str) -> list[tuple[str, str, str]]:
+    return [
+        ("LITELLM_MASTER_KEY", master_key, "from ~/litellm-proxy/.env"),
+        ("JUNIE_LITELLM_SESSION_ID", "", "fallback for unsandboxed Junie"),
+    ]
+
+
 def check_bash_profile(env_path: Path, profile_path: Path) -> tuple[bool, str]:
-    """Verify `~/.bash_profile` exports a single `LITELLM_MASTER_KEY` matching `env_path`."""
+    """Verify `~/.bash_profile` exports all managed LiteLLM variables cleanly."""
     master_key, err = _read_master_key(env_path)
     if err is not None:
         return (
@@ -109,39 +126,55 @@ def check_bash_profile(env_path: Path, profile_path: Path) -> tuple[bool, str]:
     if not profile_path.exists():
         return (
             False,
-            "[FAIL] ~/.bash_profile does not exist (missing export LITELLM_MASTER_KEY; run bin/install to add it)",
+            "[FAIL] ~/.bash_profile does not exist (missing export LITELLM_MASTER_KEY, export JUNIE_LITELLM_SESSION_ID; run bin/install to add them)",
         )
 
     lines = profile_path.read_text(encoding="utf-8").splitlines()
-    matches = [m for line in lines if (m := EXPORT_LINE_RE.match(line)) is not None]
+    all_ok = True
+    messages: list[str] = []
 
-    if not matches:
-        return (
-            False,
-            "[FAIL] ~/.bash_profile is missing export LITELLM_MASTER_KEY (run bin/install to add it)",
-        )
+    for var_name, expected_value, _source_desc in _managed_exports(master_key):
+        pattern = _export_line_re(var_name)
+        matches = [m for line in lines if (m := pattern.match(line)) is not None]
 
-    values = [_extract_exported_value(m.group("rhs")) for m in matches]
-    if len(matches) == 1 and values[0] == master_key:
-        return (
-            True,
-            "[OK] ~/.bash_profile exports LITELLM_MASTER_KEY matching ~/litellm-proxy/.env",
-        )
+        if not matches:
+            all_ok = False
+            messages.append(
+                f"[FAIL] ~/.bash_profile is missing export {var_name} (run bin/install to add it)"
+            )
+            continue
 
-    if len(matches) > 1 and all(v == master_key for v in values):
-        return (
-            False,
-            "[FAIL] ~/.bash_profile has duplicate export LITELLM_MASTER_KEY lines (run bin/install to clean up)",
-        )
+        values = [_extract_exported_value(m.group("rhs")) for m in matches]
+        if len(matches) == 1 and values[0] == expected_value:
+            if var_name == "LITELLM_MASTER_KEY":
+                messages.append(
+                    "[OK] ~/.bash_profile exports LITELLM_MASTER_KEY matching ~/litellm-proxy/.env"
+                )
+            else:
+                messages.append(
+                    f"[OK] ~/.bash_profile exports {var_name}={_format_value(expected_value)}"
+                )
+        elif len(matches) > 1 and all(v == expected_value for v in values):
+            all_ok = False
+            messages.append(
+                f"[FAIL] ~/.bash_profile has duplicate export {var_name} lines (run bin/install to clean up)"
+            )
+        else:
+            all_ok = False
+            if var_name == "LITELLM_MASTER_KEY":
+                messages.append(
+                    "[FAIL] ~/.bash_profile LITELLM_MASTER_KEY does not match ~/litellm-proxy/.env (run bin/install to update it)"
+                )
+            else:
+                messages.append(
+                    f"[FAIL] ~/.bash_profile {var_name} does not match expected {_format_value(expected_value)} (run bin/install to update it)"
+                )
 
-    return (
-        False,
-        "[FAIL] ~/.bash_profile LITELLM_MASTER_KEY does not match ~/litellm-proxy/.env (run bin/install to update it)",
-    )
+    return all_ok, "\n".join(messages)
 
 
 def sync_bash_profile(env_path: Path, profile_path: Path) -> tuple[bool, str]:
-    """Update or append `export LITELLM_MASTER_KEY` in `~/.bash_profile` (deduping extras)."""
+    """Update or append managed LiteLLM exports in `~/.bash_profile` (deduping extras)."""
     master_key, err = _read_master_key(env_path)
     if err is not None:
         return (
@@ -154,63 +187,75 @@ def sync_bash_profile(env_path: Path, profile_path: Path) -> tuple[bool, str]:
     if target_err is not None:
         return False, f"[FAIL] {target_err}"
 
-    desired_line = f"export LITELLM_MASTER_KEY={shlex.quote(master_key)}"
+    exports = _managed_exports(master_key)
 
     if not profile_path.exists():
-        _atomic_write_text(profile_path, f"{desired_line}\n", 0o644)
-        return (
-            True,
-            "[ADDED] ~/.bash_profile: added export LITELLM_MASTER_KEY (from ~/litellm-proxy/.env)",
-        )
+        desired_lines = [_format_export_line(k, v) for k, v, _ in exports]
+        _atomic_write_text(profile_path, "\n".join(desired_lines) + "\n", 0o644)
+        messages = [
+            f"[ADDED] ~/.bash_profile: added export {k} ({desc})"
+            for k, _v, desc in exports
+        ]
+        return True, "\n".join(messages)
 
     write_target = profile_path.resolve() if profile_path.is_symlink() else profile_path
     existing_mode = stat.S_IMODE(write_target.stat().st_mode)
     raw_text = write_target.read_text(encoding="utf-8")
     lines = raw_text.splitlines()
 
-    match_indices = [
-        idx for idx, line in enumerate(lines) if EXPORT_LINE_RE.match(line) is not None
-    ]
+    changed = False
+    messages: list[str] = []
 
-    if not match_indices:
-        if not raw_text:
-            new_text = f"{desired_line}\n"
-        elif raw_text.endswith("\n"):
-            new_text = f"{raw_text}{desired_line}\n"
-        else:
-            new_text = f"{raw_text}\n{desired_line}\n"
-        _atomic_write_text(write_target, new_text, existing_mode)
-        return (
-            True,
-            "[ADDED] ~/.bash_profile: added export LITELLM_MASTER_KEY (from ~/litellm-proxy/.env)",
+    for var_name, expected_value, source_desc in exports:
+        pattern = _export_line_re(var_name)
+        desired_line = _format_export_line(var_name, expected_value)
+        match_indices = [
+            idx for idx, line in enumerate(lines) if pattern.match(line) is not None
+        ]
+
+        if not match_indices:
+            lines.append(desired_line)
+            changed = True
+            messages.append(
+                f"[ADDED] ~/.bash_profile: added export {var_name} ({source_desc})"
+            )
+            continue
+
+        first_idx = match_indices[0]
+        first_match = pattern.match(lines[first_idx])
+        assert first_match is not None
+        if (
+            len(match_indices) == 1
+            and _extract_exported_value(first_match.group("rhs")) == expected_value
+        ):
+            if var_name == "LITELLM_MASTER_KEY":
+                messages.append(
+                    "[OK] ~/.bash_profile: export LITELLM_MASTER_KEY already matches ~/litellm-proxy/.env"
+                )
+            else:
+                messages.append(
+                    f"[OK] ~/.bash_profile: export {var_name} already matches"
+                )
+            continue
+
+        indent = first_match.group("indent")
+        duplicate_indices = set(match_indices[1:])
+        new_lines: list[str] = []
+        for idx, line in enumerate(lines):
+            if idx == first_idx:
+                new_lines.append(f"{indent}{desired_line}")
+            elif idx not in duplicate_indices:
+                new_lines.append(line)
+        lines = new_lines
+        changed = True
+        messages.append(
+            f"[UPDATED] ~/.bash_profile: updated export {var_name} ({source_desc})"
         )
 
-    first_idx = match_indices[0]
-    first_match = EXPORT_LINE_RE.match(lines[first_idx])
-    assert first_match is not None
-    if (
-        len(match_indices) == 1
-        and _extract_exported_value(first_match.group("rhs")) == master_key
-    ):
-        return (
-            True,
-            "[OK] ~/.bash_profile: export LITELLM_MASTER_KEY already matches ~/litellm-proxy/.env",
-        )
+    if changed:
+        _atomic_write_text(write_target, "\n".join(lines) + "\n", existing_mode)
 
-    indent = first_match.group("indent")
-    duplicate_indices = set(match_indices[1:])
-    new_lines: list[str] = []
-    for idx, line in enumerate(lines):
-        if idx == first_idx:
-            new_lines.append(f"{indent}{desired_line}")
-        elif idx not in duplicate_indices:
-            new_lines.append(line)
-
-    _atomic_write_text(write_target, "\n".join(new_lines) + "\n", existing_mode)
-    return (
-        True,
-        "[UPDATED] ~/.bash_profile: updated export LITELLM_MASTER_KEY (from ~/litellm-proxy/.env)",
-    )
+    return True, "\n".join(messages)
 
 
 def main(argv: list[str] | None = None) -> int:

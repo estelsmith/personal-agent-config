@@ -11,11 +11,11 @@ Pointing both my terminal workflow and JetBrains IDE's `~/.jetbrains/acp.json` a
 ## How It Fits In
 
 - **`junie` & `docmancer`:** Gives Junie read/write access to `~/.junie` (rules, skills, sessions) and `~/.docmancer` (local doc index), plus read access to `~/bin` and `~/.homebrew` so agents can run `mise exec -- docmancer` and other [`mise`](../mise/README.md)-managed tools.
-- **`litellm-proxy`:** Forwards only `LITELLM_MASTER_KEY` into the sandbox so Junie talks to [`litellm-proxy`](../litellm-proxy/README.md) without ever seeing `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`.
+- **`litellm-proxy`:** Forwards `LITELLM_MASTER_KEY` from the host environment and mints a fresh `JUNIE_LITELLM_SESSION_ID` UUID on each launch so [`litellm-proxy`](../litellm-proxy/README.md) groups every turn and subagent in that session under one `session_id` without ever exposing `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`.
 
 ## How It Works
 
-- **Wrapper (`~/bin/junie-safehouse`):** Launches `~/.local/bin/junie` through `~/.homebrew/bin/safehouse` with all CLI flags forwarded (including `--acp=true`), Docker access enabled, read/write access to `~/.junie` and `~/.mcp-auth`, read-only access to Junie/PhpStorm/MCP tool directories, and `LITELLM_MASTER_KEY` passed from the host environment.
+- **Wrapper (`~/bin/junie-safehouse`):** Mints a lowercase `JUNIE_LITELLM_SESSION_ID` UUID per process, then launches `~/.local/bin/junie` through `~/.homebrew/bin/safehouse` with all CLI flags forwarded (including `--acp=true`), Docker access enabled, read/write access to `~/.junie` and `~/.mcp-auth`, read-only access to Junie/PhpStorm/MCP tool directories, and `LITELLM_MASTER_KEY` plus `JUNIE_LITELLM_SESSION_ID` passed into the sandbox.
 - **Seatbelt policies (`safehouse/policies/*.sb`):** `bin/install safehouse` stitches these files alphabetically into `~/.config/safehouse/junie-local.sb`:
   - **`desktop-apps.sb`:** Blocks launching macOS `.app` bundles, `open`, and `osascript` (with narrow carve-outs for Docker CLI tools and PhpStorm's headless MCP server).
   - **`docmancer.sb`:** Allows read/write access to `~/.docmancer`.

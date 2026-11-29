@@ -10,7 +10,7 @@ Running a local gateway also lets me smooth over Junie compatibility quirks that
 
 ## How It Fits In
 
-- **`safehouse`:** Installing `litellm-proxy` syncs `LITELLM_MASTER_KEY` from `~/litellm-proxy/.env` into `~/.bash_profile`, and [`safehouse`](../safehouse/README.md) forwards only that proxy key into the sandbox. Real Anthropic and Gemini keys never enter Junie's environment.
+- **`safehouse`:** Installing `litellm-proxy` syncs `LITELLM_MASTER_KEY` from `~/litellm-proxy/.env` and an empty `JUNIE_LITELLM_SESSION_ID=""` fallback into `~/.bash_profile`. [`safehouse`](../safehouse/README.md) forwards `LITELLM_MASTER_KEY` and overwrites `JUNIE_LITELLM_SESSION_ID` with a fresh per-launch UUID, while keeping `JUNIE_LITELLM_SESSION_ID=""` in `~/.bash_profile` stops unsandboxed Junie runs from failing when `${JUNIE_LITELLM_SESSION_ID}` is referenced in model `extraHeaders`. Real Anthropic and Gemini keys never enter Junie's environment.
 
 ## How It Works
 

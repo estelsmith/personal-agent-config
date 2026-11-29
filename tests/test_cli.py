@@ -240,7 +240,7 @@ sys.exit(0)
         self.assertTrue(bash_profile.is_file())
         self.assertEqual(
             bash_profile.read_text(encoding="utf-8"),
-            "export LITELLM_MASTER_KEY=sk-local-change-me\n",
+            'export LITELLM_MASTER_KEY=sk-local-change-me\nexport JUNIE_LITELLM_SESSION_ID=""\n',
         )
 
         env_file = self.home / "litellm-proxy" / ".env"
@@ -301,7 +301,7 @@ sys.exit(0)
             )
             self.assertEqual(
                 bash_profile.read_text(encoding="utf-8"),
-                "export LITELLM_MASTER_KEY=sk-real-master\n",
+                'export LITELLM_MASTER_KEY=sk-real-master\nexport JUNIE_LITELLM_SESSION_ID=""\n',
             )
             unchanged_docker_cmds = self.docker_log.read_text(encoding="utf-8").splitlines()
             self.assertFalse(any("pull --ignore-buildable" in c for c in unchanged_docker_cmds))
@@ -318,6 +318,10 @@ sys.exit(0)
             self.assertEqual(doc_ok.returncode, 0, doc_ok.stdout + doc_ok.stderr)
             self.assertIn(
                 "[OK] ~/.bash_profile exports LITELLM_MASTER_KEY matching ~/litellm-proxy/.env",
+                doc_ok.stdout,
+            )
+            self.assertIn(
+                '[OK] ~/.bash_profile exports JUNIE_LITELLM_SESSION_ID=""',
                 doc_ok.stdout,
             )
 
@@ -456,6 +460,9 @@ sys.exit(0)
         self.assertIn("[INSTALLED] ~/.config/safehouse/junie-local.sb", inst.stdout)
         self.assertIn("[INSTALLED] ~/.jetbrains/acp.json", inst.stdout)
         self.assertEqual(stat.S_IMODE(wrapper.stat().st_mode), 0o755)
+        wrapper_text = wrapper.read_text(encoding="utf-8")
+        self.assertIn("JUNIE_LITELLM_SESSION_ID=", wrapper_text)
+        self.assertIn("--env-pass=JUNIE_LITELLM_SESSION_ID", wrapper_text)
         self.assertTrue(local_profile.is_file())
         self.assertFalse(local_profile.is_symlink())
         self.assertEqual(stat.S_IMODE(local_profile.stat().st_mode), 0o644)
@@ -697,7 +704,8 @@ sys.exit(0)
                 "# export LITELLM_MASTER_KEY=commented-out\n"
                 "export LITELLM_MASTER_KEY_BACKUP=keep-this\n"
                 "export PATH=\"$HOME/bin:$PATH\"\n"
-                "export LITELLM_MASTER_KEY=sk-real-master\n",
+                "export LITELLM_MASTER_KEY=sk-real-master\n"
+                'export JUNIE_LITELLM_SESSION_ID=""\n',
             )
 
             # Second install reports already matches.
@@ -714,7 +722,8 @@ sys.exit(0)
 
             # Quoted matching value is accepted by doctor and untouched by install.
             bash_profile.write_text(
-                "export LITELLM_MASTER_KEY=\"sk-real-master\"\n",
+                'export LITELLM_MASTER_KEY="sk-real-master"\n'
+                "export JUNIE_LITELLM_SESSION_ID=''\n",
                 encoding="utf-8",
             )
             doc_quoted = self._run(
@@ -732,14 +741,17 @@ sys.exit(0)
             self.assertIn("already matches", inst_quoted.stdout)
             self.assertEqual(
                 bash_profile.read_text(encoding="utf-8"),
-                "export LITELLM_MASTER_KEY=\"sk-real-master\"\n",
+                'export LITELLM_MASTER_KEY="sk-real-master"\n'
+                "export JUNIE_LITELLM_SESSION_ID=''\n",
             )
 
-            # Duplicate export lines are flagged by doctor and cleaned up by install.
+            # Duplicate export lines and non-empty session ID drift are flagged by doctor and cleaned up by install.
             bash_profile.write_text(
                 "export LITELLM_MASTER_KEY=sk-old\n"
                 "export PATH=\"$HOME/bin:$PATH\"\n"
-                "export LITELLM_MASTER_KEY=sk-real-master\n",
+                "export LITELLM_MASTER_KEY=sk-real-master\n"
+                "export JUNIE_LITELLM_SESSION_ID=stale-uuid\n"
+                'export JUNIE_LITELLM_SESSION_ID=""\n',
                 encoding="utf-8",
             )
             doc_dup = self._run(
@@ -748,6 +760,8 @@ sys.exit(0)
                 extra_env={"LITELLM_HEALTH_URL": health_url},
             )
             self.assertEqual(doc_dup.returncode, 1)
+            self.assertIn("LITELLM_MASTER_KEY does not match", doc_dup.stdout)
+            self.assertIn("JUNIE_LITELLM_SESSION_ID does not match", doc_dup.stdout)
 
             inst_dedup = self._run(
                 bin_install,
@@ -759,7 +773,8 @@ sys.exit(0)
             self.assertEqual(
                 bash_profile.read_text(encoding="utf-8"),
                 "export LITELLM_MASTER_KEY=sk-real-master\n"
-                "export PATH=\"$HOME/bin:$PATH\"\n",
+                "export PATH=\"$HOME/bin:$PATH\"\n"
+                'export JUNIE_LITELLM_SESSION_ID=""\n',
             )
         finally:
             server.shutdown()
@@ -801,7 +816,7 @@ sys.exit(0)
             bash_profile = self.home / ".bash_profile"
             self.assertEqual(
                 bash_profile.read_text(encoding="utf-8"),
-                "export LITELLM_MASTER_KEY=sk-initial-key\n",
+                'export LITELLM_MASTER_KEY=sk-initial-key\nexport JUNIE_LITELLM_SESSION_ID=""\n',
             )
 
             doc_ok = self._run(
@@ -840,12 +855,12 @@ sys.exit(0)
             )
             self.assertIn("updated=1", inst_rotate.stdout)
             self.assertIn("[UPDATED] ~/litellm-proxy/.env", inst_rotate.stdout)
-            self.assertIn("[UPDATED] ~/.bash_profile", inst_rotate.stdout)
-            self.assertNotIn("already matches", inst_rotate.stdout)
+            self.assertIn("[UPDATED] ~/.bash_profile: updated export LITELLM_MASTER_KEY", inst_rotate.stdout)
+            self.assertNotIn("LITELLM_MASTER_KEY already matches", inst_rotate.stdout)
             self.assertEqual(target_env.read_text(encoding="utf-8"), rotated_env)
             self.assertEqual(
                 bash_profile.read_text(encoding="utf-8"),
-                "export LITELLM_MASTER_KEY=sk-rotated-key\n",
+                'export LITELLM_MASTER_KEY=sk-rotated-key\nexport JUNIE_LITELLM_SESSION_ID=""\n',
             )
             rotated_cmds = self.docker_log.read_text(encoding="utf-8").splitlines()
             self.assertTrue(any("compose" in c and " down" in c for c in rotated_cmds))
