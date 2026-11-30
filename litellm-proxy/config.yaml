@@ -24,6 +24,30 @@ model_list:
         model_info:
             reasoning_effort_levels: [ "high" ]
     -
+        model_name: gemini-4-neon-low
+        litellm_params:
+            model: gemini/gemini-4-neon
+            api_key: os.environ/GEMINI_API_KEY
+            reasoning_effort: low
+        model_info:
+            reasoning_effort_levels: [ "low" ]
+    -
+        model_name: gemini-4-neon-medium
+        litellm_params:
+            model: gemini/gemini-4-neon
+            api_key: os.environ/GEMINI_API_KEY
+            reasoning_effort: medium
+        model_info:
+            reasoning_effort_levels: [ "medium" ]
+    -
+        model_name: gemini-4-neon-high
+        litellm_params:
+            model: gemini/gemini-4-neon
+            api_key: os.environ/GEMINI_API_KEY
+            reasoning_effort: high
+        model_info:
+            reasoning_effort_levels: [ "high" ]
+    -
         model_name: claude-haiku-5-5-low
         litellm_params:
             model: anthropic/claude-haiku-5-5
