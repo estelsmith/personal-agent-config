@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Health check hook for `steel-browser` (Steel CLI, Mise env, and Compose)."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from _compose_health import check_compose_stack
+from _steel_cli import check_mise_env, check_steel_cli
+
+
+def main() -> int:
+    """Run Steel CLI, Mise env, Docker daemon, and Compose health checks."""
+    home = Path.home()
+    target_dir = home / "steel-browser"
+    compose_file = target_dir / "docker-compose.yml"
+
+    ok = True
+
+    cli_ok, cli_msg = check_steel_cli(home)
+    print(cli_msg)
+    if not cli_ok:
+        ok = False
+
+    env_ok, env_msg = check_mise_env(home)
+    print(env_msg)
+    if not env_ok:
+        ok = False
+
+    if shutil.which("docker") is None:
+        print("[FAIL] docker CLI is not installed or not on PATH")
+        return 1
+
+    daemon_check = subprocess.run(
+        ["docker", "info"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if daemon_check.returncode != 0:
+        msg = daemon_check.stderr.strip() or "Docker daemon is not reachable"
+        print(f"[FAIL] docker daemon unavailable: {msg}")
+        return 1
+
+    stack_ok, stack_msgs = check_compose_stack(target_dir, compose_file)
+    for msg in stack_msgs:
+        print(msg)
+    if not stack_ok:
+        ok = False
+
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

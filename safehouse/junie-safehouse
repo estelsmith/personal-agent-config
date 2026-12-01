@@ -8,4 +8,5 @@ exec "$HOME/.homebrew/bin/safehouse" \
     --append-profile="$HOME/.config/safehouse/junie-local.sb" \
     --env-pass=LITELLM_MASTER_KEY \
     --env-pass=JUNIE_LITELLM_SESSION_ID \
+    --env-pass=STEEL_API_URL \
     "$HOME/.local/bin/junie" "$@"

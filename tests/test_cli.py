@@ -68,6 +68,7 @@ class CliTests(unittest.TestCase):
         *,
         daemon_ok: bool = True,
         containers: list[dict] | None = None,
+        services: list[str] | None = None,
     ) -> None:
         """Drop a stateful `docker` shim on `PATH` so Compose hooks run without Docker."""
         if containers is None:
@@ -80,8 +81,16 @@ class CliTests(unittest.TestCase):
                 },
                 {"Service": "db", "State": "running", "Health": "healthy"},
             ]
+        if services is None:
+            services = ["litellm", "gemini-decision-adapter", "db"]
         self.docker_state.write_text(
-            json.dumps({"daemon_ok": daemon_ok, "containers": containers}),
+            json.dumps(
+                {
+                    "daemon_ok": daemon_ok,
+                    "containers": containers,
+                    "services": services,
+                }
+            ),
             encoding="utf-8",
         )
         script = self.fake_bin / "docker"
@@ -107,7 +116,7 @@ if args == ["info"]:
 
 if len(args) >= 1 and args[0] == "compose":
     if "config" in args and "--services" in args:
-        print("litellm\\ngemini-decision-adapter\\ndb")
+        print("\\n".join(state.get("services", ["litellm", "gemini-decision-adapter", "db"])))
         sys.exit(0)
     if "ps" in args and "--format" in args and "json" in args:
         for item in state.get("containers", []):
@@ -200,7 +209,7 @@ sys.exit(0)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(
             res.stdout.splitlines(),
-            ["docmancer", "junie", "litellm-proxy", "mise", "safehouse"],
+            ["docmancer", "junie", "litellm-proxy", "mise", "safehouse", "steel-browser"],
         )
 
         bad = self._run(BIN_DOCTOR, ["does-not-exist"])
@@ -1688,6 +1697,127 @@ sys.exit(0)
         inst_empty = self._run(bin_install, ["safehouse"])
         self.assertEqual(inst_empty.returncode, 1)
         self.assertIn("no *.sb policy files found", inst_empty.stdout)
+
+    def test_steel_browser_install_and_doctor(self) -> None:
+        """Verify `steel-browser` dry-run, skill sync, Mise CLI/env checks, Compose, and doctor."""
+        self._install_fake_docker(
+            containers=[{"Service": "steel-browser", "State": "running", "Health": "healthy"}],
+            services=["steel-browser"],
+        )
+
+        # Fake ~/bin/mise that reports STEEL_API_URL when mise-env.toml is synced
+        # and runs `steel --version` when github:steel-dev/cli is configured.
+        mise_cfg = self.home / ".config" / "mise" / "config.toml"
+        mise_cfg.parent.mkdir(parents=True, exist_ok=True)
+        mise_cfg.write_text('[tools]\n"github:steel-dev/cli" = "0.5.1"\n', encoding="utf-8")
+
+        mise_bin = self.home / "bin" / "mise"
+        mise_bin.parent.mkdir(parents=True, exist_ok=True)
+        mise_bin.write_text(
+            """#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+if sys.argv[1:3] == ["env", "--json"]:
+    conf = Path.home() / ".config" / "mise" / "conf.d" / "steel-browser.toml"
+    if conf.is_file() and "STEEL_API_URL" in conf.read_text(encoding="utf-8"):
+        print(json.dumps({"STEEL_API_URL": "http://localhost:3000/v1"}))
+    else:
+        print(json.dumps({}))
+    sys.exit(0)
+
+if sys.argv[1:5] == ["exec", "--", "steel", "--version"]:
+    cfg = Path.home() / ".config" / "mise" / "config.toml"
+    if cfg.is_file() and "github:steel-dev/cli" in cfg.read_text(encoding="utf-8"):
+        print("steel 0.5.1")
+        sys.exit(0)
+    print("steel: command not found", file=sys.stderr)
+    sys.exit(127)
+
+sys.exit(0)
+""",
+            encoding="utf-8",
+        )
+        mise_bin.chmod(0o755)
+
+        class _SteelHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/v1/health":
+                    body = b'{"status":"ok"}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), _SteelHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            health_url = f"http://127.0.0.1:{server.server_port}/v1/health"
+            extra_env = {"STEEL_HEALTH_URL": health_url}
+
+            # Dry-run does not write files or invoke docker.
+            dry = self._run(BIN_INSTALL, ["--dry-run", "steel-browser"], extra_env=extra_env)
+            self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+            self.assertFalse((self.home / "steel-browser").exists())
+            self.assertFalse(self.docker_log.exists())
+            self.assertIn("hook=dry-run", dry.stdout)
+
+            # Real install syncs compose, mise-env, skill files, and starts Compose.
+            inst = self._run(BIN_INSTALL, ["steel-browser"], extra_env=extra_env)
+            self.assertEqual(inst.returncode, 0, inst.stdout + inst.stderr)
+            self.assertIn("installed=10", inst.stdout)
+            self.assertIn("hook=ok", inst.stdout)
+            self.assertTrue((self.home / "steel-browser" / "docker-compose.yml").is_file())
+            mise_env_text = (self.home / ".config" / "mise" / "conf.d" / "steel-browser.toml").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn('STEEL_API_URL = "http://localhost:3000/v1"', mise_env_text)
+            self.assertNotIn("~/.steel/bin", mise_env_text)
+
+            skill_text = (self.home / ".junie" / "skills" / "steel-browser" / "SKILL.md").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("mise exec -- steel", skill_text)
+            self.assertNotIn("https://setup.steel.dev/install.md", skill_text)
+
+            docker_cmds = self.docker_log.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(any("pull --ignore-buildable" in c for c in docker_cmds))
+            self.assertTrue(any("compose" in c and " down" in c for c in docker_cmds))
+            self.assertTrue(any("compose" in c and " up -d --wait" in c for c in docker_cmds))
+
+            # Doctor passes when Mise-managed CLI, Mise env, and Compose are healthy.
+            doc = self._run(BIN_DOCTOR, ["steel-browser"], extra_env=extra_env)
+            self.assertEqual(doc.returncode, 0, doc.stdout + doc.stderr)
+            self.assertIn("mise exec -- steel (steel 0.5.1)", doc.stdout)
+            self.assertIn("STEEL_API_URL=http://localhost:3000/v1", doc.stdout)
+            self.assertIn("service 'steel-browser' running (healthy)", doc.stdout)
+
+            # Re-running install with unchanged files and healthy stack skips pull/down/up.
+            self.docker_log.unlink(missing_ok=True)
+            reinst = self._run(BIN_INSTALL, ["steel-browser"], extra_env=extra_env)
+            self.assertEqual(reinst.returncode, 0, reinst.stdout + reinst.stderr)
+            self.assertIn(
+                "Stack is already running and healthy; skipping image pull and stack start.",
+                reinst.stdout,
+            )
+
+            # Doctor fails cleanly when Steel CLI is missing from Mise.
+            mise_cfg.write_text("[tools]\n", encoding="utf-8")
+            doc_no_cli = self._run(BIN_DOCTOR, ["steel-browser"], extra_env=extra_env)
+            self.assertEqual(doc_no_cli.returncode, 1)
+            self.assertIn("mise exec -- steel --version failed", doc_no_cli.stdout)
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

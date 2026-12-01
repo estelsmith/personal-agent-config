@@ -1,0 +1,16 @@
+services:
+    steel-browser:
+        image: ghcr.io/steel-dev/steel-browser:latest
+        ports:
+            - "127.0.0.1:3000:3000"
+        environment:
+            HOST: "0.0.0.0"
+            PORT: "3000"
+            ENABLE_COMMANDS_API: "true"
+        healthcheck:
+            test: [ "CMD", "curl", "-f", "http://127.0.0.1:3000/v1/health" ]
+            interval: 10s
+            timeout: 5s
+            retries: 5
+            start_period: 15s
+        restart: unless-stopped

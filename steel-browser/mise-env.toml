@@ -1,0 +1,2 @@
+[env]
+STEEL_API_URL = "http://localhost:3000/v1"

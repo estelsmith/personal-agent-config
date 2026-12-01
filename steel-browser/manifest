@@ -1,0 +1,11 @@
+# <mode> <source> <target> [sync|seed|sync-or-seed]
+0644 docker-compose.yml                                           ~/steel-browser/docker-compose.yml
+0644 mise-env.toml                                                ~/.config/mise/conf.d/steel-browser.toml
+0644 skills/steel-browser/SKILL.md                                ~/.junie/skills/steel-browser/SKILL.md
+0644 skills/steel-browser/references/downloads.md                 ~/.junie/skills/steel-browser/references/downloads.md
+0644 skills/steel-browser/references/live-viewing.md              ~/.junie/skills/steel-browser/references/live-viewing.md
+0644 skills/steel-browser/references/migration-agent-browser.md   ~/.junie/skills/steel-browser/references/migration-agent-browser.md
+0644 skills/steel-browser/references/resources.md                 ~/.junie/skills/steel-browser/references/resources.md
+0644 skills/steel-browser/references/steel-browser-commands.md    ~/.junie/skills/steel-browser/references/steel-browser-commands.md
+0644 skills/steel-browser/references/steel-browser-lifecycle.md   ~/.junie/skills/steel-browser/references/steel-browser-lifecycle.md
+0644 skills/steel-browser/references/troubleshooting.md           ~/.junie/skills/steel-browser/references/troubleshooting.md

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+target_dir="${HOME}/steel-browser"
+compose_file="${target_dir}/docker-compose.yml"
+
+if ! command -v docker >/dev/null 2>&1; then
+    echo "Error: docker CLI is not installed or not on PATH" >&2
+    exit 1
+fi
+
+if ! docker info >/dev/null 2>&1; then
+    echo "Error: Docker daemon is not running or not reachable" >&2
+    exit 1
+fi
+
+if [ ! -f "$compose_file" ]; then
+    echo "Error: missing ${compose_file}" >&2
+    exit 1
+fi
+
+compose() {
+    docker compose --project-directory "$target_dir" -f "$compose_file" "$@"
+}
+
+if [ "${FILES_CHANGED:-1}" != "0" ]; then
+    echo "Pulling upstream images..."
+    compose pull --ignore-buildable
+
+    echo "Stopping existing stack..."
+    compose down
+
+    echo "Starting stack and waiting for healthchecks..."
+    compose up -d --wait
+else
+    echo "No manifest files changed; checking if stack is running and healthy..."
+    if python3 "${script_dir}/_compose_health.py" --fail-prefix "[WARN]"; then
+        echo "Stack is already running and healthy; skipping image pull and stack start."
+    else
+        echo "Stack is not running or is unhealthy; skipping image pull and teardown and starting stack..."
+        compose up -d --wait
+    fi
+fi
+
+echo "Stack status:"
+compose ps

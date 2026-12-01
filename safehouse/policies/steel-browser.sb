@@ -1,0 +1,8 @@
+;; Local Steel CLI config/session cache (~/.config/steel).
+(allow file-read-metadata
+    (home-literal "/.config/steel")
+)
+
+(allow file-read* file-write*
+    (home-subpath "/.config/steel")
+)

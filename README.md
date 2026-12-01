@@ -17,6 +17,7 @@ Each top-level directory is an independent **system** handling one part of the s
 | `junie` | Global agent rules compiled into Junie's `AGENTS.md` and reusable skills. | Rather than editing one large `~/.junie/AGENTS.md` by hand, I keep rules in small, focused files under `junie/rules/` and stitch them together on install. | [junie/README.md](junie/README.md) |
 | `litellm-proxy` | Local LLM gateway with model routing and request logging. | Gives me one local endpoint, routes turns by complexity so simple tasks don't burn expensive tokens, and keeps provider API keys out of the agent process. | [litellm-proxy/README.md](litellm-proxy/README.md) |
 | `safehouse` | Sandboxing wrapper for Junie CLI and JetBrains IDE sessions. | Restricts the agent to the active project and explicit tool directories instead of giving it free rein over my home directory. | [safehouse/README.md](safehouse/README.md) |
+| `steel-browser` | Self-hosted Steel Browser container, CLI, and agent skill. | Gives Junie global browser automation via Steel CLI + skill without per-project Compose overrides or deprecated MCP servers. | [steel-browser/README.md](steel-browser/README.md) |
 
 ## How It Works
 
