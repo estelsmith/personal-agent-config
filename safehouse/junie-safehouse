@@ -4,7 +4,7 @@ export JUNIE_LITELLM_SESSION_ID="$(uuidgen | tr '[:upper:]' '[:lower:]')"
 exec "$HOME/.homebrew/bin/safehouse" \
     --enable=docker \
     --add-dirs="$HOME/.junie:$HOME/.mcp-auth" \
-    --add-dirs-ro="$HOME/.local/bin:$HOME/.local/share/junie:$HOME/Applications/PhpStorm.app:$HOME/mcp-servers" \
+    --add-dirs-ro="$HOME/.local/bin:$HOME/.local/share/junie:$HOME/Applications/PhpStorm.app" \
     --append-profile="$HOME/.config/safehouse/junie-local.sb" \
     --env-pass=LITELLM_MASTER_KEY \
     --env-pass=JUNIE_LITELLM_SESSION_ID \
