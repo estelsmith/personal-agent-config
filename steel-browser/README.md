@@ -8,11 +8,11 @@ The `steel` CLI itself is installed through Mise (`github:steel-dev/cli` in `mis
 
 `steel-mcp-server` is archived on GitHub, and Steel now recommends their CLI + skill workflow (`steel-dev/cli` and `steel-dev/skills`) for terminal-capable coding agents like Junie. Instead of loading MCP tool schemas into every session, Junie drives the browser with `mise exec -- steel browser ...` commands guided by `SKILL.md`.
 
-The container runs with `ENABLE_COMMANDS_API=true` on `127.0.0.1:3000`, and `mise-env.toml` sets `STEEL_API_URL=http://localhost:3000/v1`, so the CLI talks to the local container automatically without `--local` or a Steel cloud login.
+The container runs with `network_mode: host`, `HOST=127.0.0.1`, `PORT=3000`, and `ENABLE_COMMANDS_API=true`, so agents can open local dev servers on literal `http://localhost:5173` directly from the browser container without rewriting URLs to `host.docker.internal`. `mise-env.toml` sets `STEEL_API_URL=http://localhost:3000/v1`, so the CLI talks to the local container automatically without `--local` or a Steel cloud login.
 
 ## Prerequisites
 
-- **Docker:** Docker Desktop (or another working `docker` + `docker compose` daemon) running locally.
+- **Docker:** Docker Desktop running locally with **Settings -> Resources -> Network -> Enable host networking** turned on (required on macOS for `network_mode: host` to reach `127.0.0.1:3000` and host `localhost` dev servers).
 - **Mise:** Run `bin/install mise` first on a fresh machine so `steel` (`github:steel-dev/cli`) is installed and `~/.config/mise/conf.d/steel-browser.toml` is picked up.
 - **Safehouse:** `bin/install safehouse` applies `safehouse/policies/steel-browser.sb` (for `~/.config/steel`) and passes `STEEL_API_URL` through `junie-safehouse` so sandboxed Junie runs can talk to the local container.
 
