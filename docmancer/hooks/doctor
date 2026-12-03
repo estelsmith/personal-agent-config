@@ -2,41 +2,23 @@
 """Health check hook for docmancer (Mise environment injection and `mise exec -- docmancer`).
 
 Verifies the Mise toolchain, the LiteLLM proxy env vars from `docmancer.toml`,
-and that `docmancer` actually ships the `openai` and `socks` extras it needs.
+and that `docmancer` ships the `openai`, `socks`, and `playwright` extras plus
+Playwright's Chromium binary.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import shlex
 import subprocess
 import sys
 from pathlib import Path
 
-
-def _read_shebang_interpreter(script_path: Path) -> str | None:
-    """Extract the Python interpreter from `script_path`'s shebang.
-
-    Probes that exact interpreter instead of relying on global PATH, since
-    `pipx:docmancer` runs inside its own Mise-managed virtualenv.
-    """
-    if not script_path.is_file():
-        return None
-    try:
-        with script_path.open("rb") as fh:
-            first_line = fh.readline(4096).decode("utf-8", errors="replace").strip()
-    except OSError:
-        return None
-    if not first_line.startswith("#!"):
-        return None
-    tokens = shlex.split(first_line[2:].strip())
-    if not tokens:
-        return None
-    interp = tokens[0]
-    if interp == "/usr/bin/env" and len(tokens) > 1:
-        return tokens[1]
-    return interp
+from _docmancer import (
+    probe_module,
+    probe_playwright_chromium,
+    resolve_docmancer_interpreter,
+)
 
 
 def main() -> int:
@@ -100,55 +82,48 @@ def main() -> int:
         ver = doc_res.stdout.strip().splitlines()[0] if doc_res.stdout.strip() else "unknown"
         print(f"[OK] mise exec -- docmancer ({ver})")
 
-        which_res = subprocess.run(
-            [str(mise_bin), "which", "docmancer"],
-            cwd=str(home),
-            capture_output=True,
-            text=True,
-        )
-        if which_res.returncode != 0 or not which_res.stdout.strip():
-            err = which_res.stderr.strip() or f"exit {which_res.returncode}"
-            print(f"[FAIL] mise which docmancer failed: {err}")
+        interp, err = resolve_docmancer_interpreter(mise_bin, home)
+        if interp is None:
+            print(
+                f"[FAIL] {err} "
+                "(cannot verify 'embeddings-openai', 'browser', and 'pysocks' dependencies)"
+            )
             ok = False
         else:
-            doc_bin = Path(which_res.stdout.strip().splitlines()[0])
-            interp = _read_shebang_interpreter(doc_bin)
-            if interp is None:
+            if not probe_module(interp, "openai", home):
                 print(
-                    f"[FAIL] could not determine Python interpreter for {doc_bin} "
-                    "to verify 'embeddings-openai' extra and 'pysocks' dependency"
+                    "[FAIL] docmancer is missing the 'embeddings-openai' extra "
+                    "(run bin/install mise or ~/bin/mise install --force pipx:docmancer)"
                 )
                 ok = False
             else:
-                imp_res = subprocess.run(
-                    [interp, "-c", "import openai"],
-                    cwd=str(home),
-                    capture_output=True,
-                    text=True,
-                )
-                if imp_res.returncode != 0:
-                    print(
-                        "[FAIL] docmancer is missing the 'embeddings-openai' extra "
-                        "(run bin/install mise or ~/bin/mise install --force pipx:docmancer)"
-                    )
-                    ok = False
-                else:
-                    print("[OK] docmancer embeddings-openai extra (openai) is installed")
+                print("[OK] docmancer embeddings-openai extra (openai) is installed")
 
-                socks_res = subprocess.run(
-                    [interp, "-c", "import socks"],
-                    cwd=str(home),
-                    capture_output=True,
-                    text=True,
+            if not probe_module(interp, "socks", home):
+                print(
+                    "[FAIL] docmancer is missing the 'pysocks' dependency "
+                    "(run bin/install mise or ~/bin/mise install --force pipx:docmancer)"
                 )
-                if socks_res.returncode != 0:
+                ok = False
+            else:
+                print("[OK] docmancer pysocks dependency (socks) is installed")
+
+            if not probe_module(interp, "playwright", home):
+                print(
+                    "[FAIL] docmancer is missing the 'browser' extra "
+                    "(run bin/install mise or ~/bin/mise install --force pipx:docmancer)"
+                )
+                ok = False
+            else:
+                print("[OK] docmancer browser extra (playwright) is installed")
+                if not probe_playwright_chromium(interp, home):
                     print(
-                        "[FAIL] docmancer is missing the 'pysocks' dependency "
-                        "(run bin/install mise or ~/bin/mise install --force pipx:docmancer)"
+                        "[FAIL] docmancer playwright chromium browser is not installed "
+                        f"(run bin/install docmancer or {interp} -m playwright install chromium)"
                     )
                     ok = False
                 else:
-                    print("[OK] docmancer pysocks dependency (socks) is installed")
+                    print("[OK] docmancer playwright chromium browser is installed")
 
     return 0 if ok else 1
 

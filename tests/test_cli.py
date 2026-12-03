@@ -1096,6 +1096,7 @@ def ensure_docmancer_bins(ver, extras, with_pkgs=""):
     doc_bin = base / "bin" / "docmancer"
     marker = base / "extras.txt"
     with_marker = base / "with.txt"
+    chromium_marker = home / "Library" / "Caches" / "ms-playwright" / "chromium-installed"
     py_bin.parent.mkdir(parents=True, exist_ok=True)
     doc_bin.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(extras, encoding="utf-8")
@@ -1104,8 +1105,9 @@ def ensure_docmancer_bins(ver, extras, with_pkgs=""):
         f'''#!{{sys.executable}}
 import sys
 from pathlib import Path
-extras = Path({{str(marker)!r}}).read_text(encoding="utf-8").split(",")
+extras = [e.strip() for e in Path({{str(marker)!r}}).read_text(encoding="utf-8").split(",") if e.strip()]
 with_pkgs = [p.lower() for p in Path({{str(with_marker)!r}}).read_text(encoding="utf-8").split(",") if p]
+chromium_marker = Path({{str(chromium_marker)!r}})
 if len(sys.argv) >= 3 and sys.argv[1] == "-c" and "import openai" in sys.argv[2]:
     if "embeddings-openai" in extras:
         sys.exit(0)
@@ -1116,6 +1118,22 @@ if len(sys.argv) >= 3 and sys.argv[1] == "-c" and "import socks" in sys.argv[2]:
         sys.exit(0)
     print("ModuleNotFoundError: No module named 'socks'", file=sys.stderr)
     sys.exit(1)
+if len(sys.argv) >= 3 and sys.argv[1] == "-c" and "import playwright" in sys.argv[2]:
+    if "browser" in extras:
+        sys.exit(0)
+    print("ModuleNotFoundError: No module named 'playwright'", file=sys.stderr)
+    sys.exit(1)
+if len(sys.argv) >= 3 and sys.argv[1] == "-c" and "chromium.executable_path" in sys.argv[2]:
+    if "browser" in extras and chromium_marker.is_file():
+        sys.exit(0)
+    sys.exit(1)
+if sys.argv[1:] == ["-m", "playwright", "install", "chromium"]:
+    if "browser" not in extras:
+        print("No module named playwright", file=sys.stderr)
+        sys.exit(1)
+    chromium_marker.parent.mkdir(parents=True, exist_ok=True)
+    chromium_marker.write_text("installed", encoding="utf-8")
+    sys.exit(0)
 sys.exit(0)
 ''',
         encoding="utf-8",
@@ -1130,10 +1148,14 @@ def parse_cli_spec(spec):
     opts = {{}}
     if "[" in name_part and name_part.endswith("]"):
         name, opt_str = name_part[:-1].split("[", 1)
+        last_key = None
         for item in opt_str.split(","):
             if "=" in item:
                 ok, ov = item.split("=", 1)
-                opts[ok.strip()] = ov.strip()
+                last_key = ok.strip()
+                opts[last_key] = ov.strip()
+            elif last_key is not None:
+                opts[last_key] = opts[last_key] + "," + item.strip()
         return name, ver, opts
     return name_part, ver, opts
 
@@ -1317,7 +1339,7 @@ sys.exit(0)
             self.assertIn('uv = "0.13.10"', cfg_text)
             self.assertIn('yarn = "1"', cfg_text)
             self.assertIn(
-                '"pipx:docmancer" = { version = "0.9.17", extras = "embeddings-openai", with = "pysocks" }',
+                '"pipx:docmancer" = { version = "0.9.17", extras = "browser,embeddings-openai", with = "pysocks" }',
                 cfg_text,
             )
 
@@ -1357,7 +1379,7 @@ sys.exit(0)
             doc_old = self._run(BIN_DOCTOR, ["mise"], extra_env=extra_env)
             self.assertEqual(doc_old.returncode, 1)
             self.assertIn(
-                "expected 'pipx:docmancer[extras=embeddings-openai,with=pysocks]@0.9.17'",
+                "expected 'pipx:docmancer[extras=browser,embeddings-openai,with=pysocks]@0.9.17'",
                 doc_old.stdout,
             )
 
@@ -1429,7 +1451,7 @@ sys.exit(0)
         self.assertEqual(doc_before_tools.returncode, 1)
         self.assertIn("mise exec -- docmancer --version failed", doc_before_tools.stdout)
 
-        # Configure global tools without embeddings-openai extra or pysocks: doctor fails on both.
+        # Configure global tools without extras or pysocks: doctor fails on all three.
         cfg_toml = self.home / ".config" / "mise" / "config.toml"
         cfg_toml.write_text(
             '[tools]\n"pipx:docmancer" = "0.9.17"\npython = "3.15"\nuv = "0.13.10"\n',
@@ -1439,8 +1461,9 @@ sys.exit(0)
         self.assertEqual(doc_missing_extra.returncode, 1)
         self.assertIn("missing the 'embeddings-openai' extra", doc_missing_extra.stdout)
         self.assertIn("missing the 'pysocks' dependency", doc_missing_extra.stdout)
+        self.assertIn("missing the 'browser' extra", doc_missing_extra.stdout)
 
-        # Configure global tools with embeddings-openai extra only: doctor fails on missing pysocks.
+        # Configure global tools with embeddings-openai extra only: doctor fails on missing pysocks and browser.
         cfg_toml.write_text(
             '[tools]\n"pipx:docmancer" = { version = "0.9.17", extras = "embeddings-openai" }\npython = "3.15"\nuv = "0.13.10"\n',
             encoding="utf-8",
@@ -1449,18 +1472,32 @@ sys.exit(0)
         self.assertEqual(doc_missing_socks.returncode, 1)
         self.assertIn("[OK] docmancer embeddings-openai extra (openai) is installed", doc_missing_socks.stdout)
         self.assertIn("missing the 'pysocks' dependency", doc_missing_socks.stdout)
+        self.assertIn("missing the 'browser' extra", doc_missing_socks.stdout)
 
-        # Configure global tools with embeddings-openai extra and pysocks: docmancer doctor passes.
+        # Configure global tools with browser, embeddings-openai, and pysocks, but without Chromium: doctor fails on Chromium.
         cfg_toml.write_text(
-            '[tools]\n"pipx:docmancer" = { version = "0.9.17", extras = "embeddings-openai", with = "pysocks" }\npython = "3.15"\nuv = "0.13.10"\n',
+            '[tools]\n"pipx:docmancer" = { version = "0.9.17", extras = "browser,embeddings-openai", with = "pysocks" }\npython = "3.15"\nuv = "0.13.10"\n',
             encoding="utf-8",
         )
+        doc_missing_chromium = self._run(BIN_DOCTOR, ["docmancer"])
+        self.assertEqual(doc_missing_chromium.returncode, 1)
+        self.assertIn("[OK] docmancer browser extra (playwright) is installed", doc_missing_chromium.stdout)
+        self.assertIn("playwright chromium browser is not installed", doc_missing_chromium.stdout)
+
+        # Running `bin/install docmancer` installs Playwright's Chromium binary via post-install hook.
+        inst_with_hooks = self._run(BIN_INSTALL, ["docmancer"])
+        self.assertEqual(inst_with_hooks.returncode, 0, inst_with_hooks.stdout + inst_with_hooks.stderr)
+        self.assertIn("installed docmancer playwright chromium browser", inst_with_hooks.stdout)
+
+        # Now docmancer doctor passes all checks.
         doc_ok = self._run(BIN_DOCTOR, ["docmancer"])
         self.assertEqual(doc_ok.returncode, 0, doc_ok.stdout + doc_ok.stderr)
         self.assertIn("OPENAI_BASE_URL=http://localhost:11434/v1", doc_ok.stdout)
         self.assertIn("[OK] mise exec -- docmancer (docmancer 0.9.17)", doc_ok.stdout)
         self.assertIn("[OK] docmancer embeddings-openai extra (openai) is installed", doc_ok.stdout)
         self.assertIn("[OK] docmancer pysocks dependency (socks) is installed", doc_ok.stdout)
+        self.assertIn("[OK] docmancer browser extra (playwright) is installed", doc_ok.stdout)
+        self.assertIn("[OK] docmancer playwright chromium browser is installed", doc_ok.stdout)
 
         # If conf.d env vars are removed, docmancer doctor detects the missing env vars.
         conf_d_path.write_text("[env]\n", encoding="utf-8")

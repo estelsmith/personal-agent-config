@@ -2,7 +2,7 @@
 "github:steel-dev/cli" = "0.5.1"
 node = "lts"
 "npm:mcporter" = "0.17.1"
-"pipx:docmancer" = { version = "0.9.17", extras = ["embeddings-openai"], with = ["pysocks"] }
+"pipx:docmancer" = { version = "0.9.17", extras = ["browser", "embeddings-openai"], with = ["pysocks"] }
 python = "3.15"
 uv = "0.13.10"
 yarn = "1"

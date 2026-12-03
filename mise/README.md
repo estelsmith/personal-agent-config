@@ -10,7 +10,7 @@ Using `mise exec -- <tool>` also keeps runs consistent everywhere. Interactive t
 
 ## How It Fits In
 
-- **`docmancer`:** [`docmancer`](../docmancer/README.md) relies on Mise to install `pipx:docmancer` (with its OpenAI embeddings and SOCKS extras) and inject local Ollama environment variables whenever `mise exec -- docmancer` runs.
+- **`docmancer`:** [`docmancer`](../docmancer/README.md) relies on Mise to install `pipx:docmancer` (with its browser, OpenAI embeddings, and SOCKS extras) and inject local Ollama environment variables whenever `mise exec -- docmancer` runs.
 - **`safehouse`:** [`safehouse`](../safehouse/README.md) opens up `~/bin` inside the sandbox so Junie can call `mise` and Mise-managed tools directly.
 
 ## How It Works

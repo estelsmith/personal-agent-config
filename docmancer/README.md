@@ -10,7 +10,7 @@ Everything stays local (SQLite, `sqlite-vec`, and Ollama's `embeddinggemma-2:740
 
 ## How It Fits In
 
-- **`mise`:** [`mise`](../mise/README.md) installs `pipx:docmancer` (with its OpenAI embeddings and SOCKS dependencies) and loads `docmancer/mise-env.toml` so `mise exec -- docmancer` always points at local Ollama, even in IDE subshells or sandboxes where `~/.bash_profile` wasn't sourced.
+- **`mise`:** [`mise`](../mise/README.md) installs `pipx:docmancer` (with its browser, OpenAI embeddings, and SOCKS dependencies) and loads `docmancer/mise-env.toml` so `mise exec -- docmancer` always points at local Ollama, even in IDE subshells or sandboxes where `~/.bash_profile` wasn't sourced.
 - **`junie`:** Drops `~/.junie/skills/docmancer/SKILL.md` in place so Junie knows when and how to search or index docs before reading third-party source files.
 - **`safehouse`:** [`safehouse`](../safehouse/README.md) gives sandboxed Junie sessions read/write access to `~/.docmancer`, letting the agent query and refresh the index from inside the sandbox.
 
@@ -28,10 +28,10 @@ Everything stays local (SQLite, `sqlite-vec`, and Ollama's `embeddinggemma-2:740
 ## Quick Start
 
 ```bash
-# Sync Docmancer config, Mise env vars, and the Junie skill
+# Sync Docmancer config, Mise env vars, the Junie skill, and Playwright Chromium
 bin/install docmancer
 
-# Verify Mise env vars, docmancer binary, and required Python extras
+# Verify Mise env vars, docmancer binary, Python extras, and Chromium
 bin/doctor docmancer
 ```
 
@@ -74,4 +74,5 @@ mise exec -- docmancer docs remove https://example.com/docs
 | `docmancer/docmancer.yaml` | `~/.docmancer/docmancer.yaml` | SQLite index, `sqlite-vec`, Ollama embedding model, and retrieval profile. |
 | `docmancer/mise-env.toml` | `~/.config/mise/conf.d/docmancer.toml` | Points `OPENAI_BASE_URL` and `OPENAI_API_KEY` at local Ollama (`localhost:11434`). |
 | `docmancer/skills/docmancer/SKILL.md` | `~/.junie/skills/docmancer/SKILL.md` | Junie skill instructions for searching and indexing docs. |
-| `docmancer/hooks/doctor` | *(hook)* | Checks Mise, env vars, `docmancer --version`, and Python extras. |
+| `docmancer/hooks/post-install` | *(hook)* | Installs Playwright's Chromium binary when the `browser` extra is present. |
+| `docmancer/hooks/doctor` | *(hook)* | Checks Mise, env vars, `docmancer --version`, Python extras, and Chromium. |

@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Post-install hook for `docmancer`: ensure Playwright's Chromium binary is installed."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from _docmancer import (
+    probe_module,
+    probe_playwright_chromium,
+    resolve_docmancer_interpreter,
+)
+
+
+def main() -> int:
+    """Install Playwright's Chromium browser for `docmancer --browser` when missing."""
+    home = Path.home()
+    mise_bin = home / "bin" / "mise"
+
+    if not (mise_bin.is_file() and os.access(mise_bin, os.X_OK)):
+        print("[SKIP] ~/bin/mise is not installed yet (run bin/install mise, then bin/install docmancer)")
+        return 0
+
+    interp, err = resolve_docmancer_interpreter(mise_bin, home)
+    if interp is None:
+        print(f"[SKIP] {err} (run bin/install mise, then bin/install docmancer)")
+        return 0
+
+    if not probe_module(interp, "playwright", home):
+        print(
+            "[SKIP] docmancer browser extra (playwright) is not installed yet "
+            "(run bin/install mise, then bin/install docmancer)"
+        )
+        return 0
+
+    if probe_playwright_chromium(interp, home):
+        print("[OK] docmancer playwright chromium browser is already installed")
+        return 0
+
+    install_res = subprocess.run(
+        [interp, "-m", "playwright", "install", "chromium"],
+        cwd=str(home),
+        capture_output=True,
+        text=True,
+    )
+    if install_res.returncode != 0:
+        detail = install_res.stderr.strip() or install_res.stdout.strip() or f"exit {install_res.returncode}"
+        print(f"[FAIL] failed to install docmancer playwright chromium browser: {detail}")
+        return 1
+
+    print("[OK] installed docmancer playwright chromium browser")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
