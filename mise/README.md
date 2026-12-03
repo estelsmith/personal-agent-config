@@ -1,6 +1,6 @@
 # Mise
 
-This system installs [Mise](https://mise.jdx.dev/) (`~/bin/mise`), hooks bash activation into `~/.bash_profile`, and keeps my global CLI runtimes (`python`, `uv`, and `pipx:docmancer`) pinned in `mise/tools.toml`.
+This system installs [Mise](https://mise.jdx.dev/) (`~/bin/mise`), hooks bash activation into `~/.bash_profile`, and keeps my global CLI runtimes (`python`, `node`, `uv`, `npm:mcporter`, `github:steel-dev/cli`, and `pipx:docmancer`) pinned in `mise/tools.toml`.
 
 ## Why I Use It
 

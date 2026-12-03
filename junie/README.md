@@ -38,6 +38,9 @@ bin/doctor junie
 | Path | What It Is For |
 | --- | --- |
 | `junie/rules/*.md` | Modular rule files stitched alphabetically into `~/.junie/AGENTS.md`. |
+| `junie/skills/mcporter-add/SKILL.md` | On-demand skill for adding a new MCP server to `.junie/mcporter.json` and generating its skill. |
+| `junie/skills/mcporter-migrate/SKILL.md` | On-demand skill for migrating `.junie/mcp/mcp.json` into `.junie/mcporter.json` and generating skills. |
+| `junie/skills/mcporter-sync/SKILL.md` | On-demand skill for generating/updating per-server bundled CLIs and skills from `.junie/mcporter.json`. |
 | `junie/skills/personal-voice/SKILL.md` | On-demand skill for writing docs in my voice when requested. |
 | `junie/manifest` | Maps static files and skills into `~/.junie/`. |
 | `junie/hooks/post-install` | Compiles `junie/rules/*.md` into `~/.junie/AGENTS.md`. |

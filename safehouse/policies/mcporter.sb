@@ -1,0 +1,8 @@
+;; Mcporter OAuth credentials vault, cache, and daemon state.
+(allow file-read-metadata
+    (home-literal "/.mcporter")
+)
+
+(allow file-read* file-write*
+    (home-subpath "/.mcporter")
+)

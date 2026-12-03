@@ -20,6 +20,8 @@ Pointing both my terminal workflow and JetBrains IDE's `~/.jetbrains/acp.json` a
   - **`desktop-apps.sb`:** Blocks launching macOS `.app` bundles, `open`, and `osascript` (with narrow carve-outs for Docker CLI tools and PhpStorm's headless MCP server).
   - **`docmancer.sb`:** Allows read/write access to `~/.docmancer`.
   - **`local-tools.sb`:** Allows read access to `~/.homebrew`, `~/npm`, `~/bin`, and `~/.gitignore_global`.
+  - **`mcporter.sb`:** Allows read/write access to `~/.mcporter` (OAuth tokens, cache, and daemon state).
+  - **`steel-browser.sb`:** Allows read/write access to `~/.config/steel`.
 - **JetBrains ACP (`~/.jetbrains/acp.json`):** Registers `junie-safehouse` with `--acp=true`, expanding `${HOME}` on install because JetBrains ACP requires an absolute path.
 
 ## Prerequisites

@@ -482,6 +482,7 @@ sys.exit(0)
         self.assertIn('(home-subpath "/Applications/PhpStorm.app/Contents/jbr")', profile_text)
         self.assertIn('(home-subpath "/.docmancer")', profile_text)
         self.assertIn('(home-subpath "/.homebrew")', profile_text)
+        self.assertIn('(home-subpath "/.mcporter")', profile_text)
         self.assertTrue(acp_path.is_file())
         self.assertFalse(acp_path.is_symlink())
         self.assertEqual(stat.S_IMODE(acp_path.stat().st_mode), 0o644)
@@ -1310,8 +1311,11 @@ sys.exit(0)
 
             cfg_toml = self.home / ".config" / "mise" / "config.toml"
             cfg_text = cfg_toml.read_text(encoding="utf-8")
+            self.assertIn('node = "lts"', cfg_text)
+            self.assertIn('"npm:mcporter" = "0.17.1"', cfg_text)
             self.assertIn('python = "3.15"', cfg_text)
             self.assertIn('uv = "0.13.10"', cfg_text)
+            self.assertIn('yarn = "1"', cfg_text)
             self.assertIn(
                 '"pipx:docmancer" = { version = "0.9.17", extras = "embeddings-openai", with = "pysocks" }',
                 cfg_text,
@@ -1493,20 +1497,27 @@ sys.exit(0)
         self.assertIn("missing: ~/.junie/skills/personal-voice/SKILL.md", pre.stdout)
         self.assertIn("missing: ~/.junie/AGENTS.md", pre.stdout)
 
-        # Dry run must not create ~/.junie/AGENTS.md or ~/.junie/skills/personal-voice/SKILL.md.
+        # Dry run must not create ~/.junie/AGENTS.md or ~/.junie/skills/*/SKILL.md.
         dry = self._run(BIN_INSTALL, ["--dry-run", "junie"])
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
         self.assertFalse(agents_path.exists())
         self.assertFalse(skill_path.exists())
-        self.assertIn("installed=1", dry.stdout)
+        self.assertIn("installed=4", dry.stdout)
         self.assertIn("hook=dry-run", dry.stdout)
 
-        # Install creates the personal-voice skill and ~/.junie/AGENTS.md with mode 0644.
+        # Install creates the skills and ~/.junie/AGENTS.md with mode 0644.
         inst = self._run(BIN_INSTALL, ["junie"])
         self.assertEqual(inst.returncode, 0, inst.stdout + inst.stderr)
-        self.assertIn("installed=1", inst.stdout)
+        self.assertIn("installed=4", inst.stdout)
+        self.assertIn("[INSTALLED] ~/.junie/skills/mcporter-add/SKILL.md", inst.stdout)
+        self.assertIn("[INSTALLED] ~/.junie/skills/mcporter-migrate/SKILL.md", inst.stdout)
+        self.assertIn("[INSTALLED] ~/.junie/skills/mcporter-sync/SKILL.md", inst.stdout)
         self.assertIn("[INSTALLED] ~/.junie/skills/personal-voice/SKILL.md", inst.stdout)
         self.assertIn("[INSTALLED] ~/.junie/AGENTS.md", inst.stdout)
+        for skill_name in ("mcporter-add", "mcporter-migrate", "mcporter-sync"):
+            extra_skill = self.home / ".junie" / "skills" / skill_name / "SKILL.md"
+            self.assertTrue(extra_skill.is_file())
+            self.assertEqual(stat.S_IMODE(extra_skill.stat().st_mode), 0o644)
         self.assertTrue(skill_path.is_file())
         self.assertFalse(skill_path.is_symlink())
         self.assertEqual(stat.S_IMODE(skill_path.stat().st_mode), 0o644)
@@ -1526,7 +1537,7 @@ sys.exit(0)
         # Re-running install is idempotent.
         reinst = self._run(BIN_INSTALL, ["junie"])
         self.assertEqual(reinst.returncode, 0, reinst.stdout + reinst.stderr)
-        self.assertIn("unchanged=1", reinst.stdout)
+        self.assertIn("unchanged=4", reinst.stdout)
         self.assertIn("[OK] ~/.junie/skills/personal-voice/SKILL.md (unchanged)", reinst.stdout)
         self.assertIn(
             f"[OK] ~/.junie/AGENTS.md (unchanged, {len(rule_files)} rule(s))",
