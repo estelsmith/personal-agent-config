@@ -4,10 +4,6 @@ Random things I want to be consolidated/fixed in my personal agent configuration
 
 ## Items
 
-- MCP-as-CLI to stop wasting context on MCP servers
-  - https://mcporter.sh/
-  - https://pypi.org/project/mcp2cli/
-  - https://github.com/philschmid/mcp-cli
 - How can we remove the system `python` dependency from the `doctor`/`install` commands?
     - Maybe pure bash?
     - Maybe bootstrap Mise before anything else with Python as the only pre-installed tool?
