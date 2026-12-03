@@ -9,12 +9,13 @@ Rather than editing one large `~/.junie/AGENTS.md` file by hand, I keep unrelate
 ## How It Fits In
 
 - **Always-on rules:** `~/.junie/AGENTS.md` sets my baseline conventions across projects.
+- **Global config:** `~/.junie/config.json` turns off project-local MCP auto-discovery (`mcp-default-locations: false`) while keeping `~/.junie/mcp/` available for global MCPs, so team repos with `mcp.json` don't pull extra schemas into context when I'm using `mcporter` skills instead.
 - **On-demand skills:** Skills like `personal-voice` (here) and `docmancer` (from [`docmancer`](../docmancer/README.md)) only load into context when a task asks for them.
 - **Sandboxed access:** Inside [`safehouse`](../safehouse/README.md), `~/.junie` stays read/write so Junie can read `AGENTS.md`, skills, and session state normally.
 
 ## How It Works
 
-Static files and skills sync through `junie/manifest`, while `~/.junie/AGENTS.md` is built on install by stitching every non-empty `*.md` file in `junie/rules/` together in alphabetical order. Simple is better.
+Static files and skills sync through `junie/manifest`, while `junie/hooks/post-install` builds `~/.junie/AGENTS.md` (stitching every non-empty `*.md` file in `junie/rules/` in alphabetical order) and renders `~/.junie/config.json` from `junie/config.json` with `${HOME}` expanded to an absolute path. Simple is better.
 
 ### Custom LiteLLM & Gemini Models (`~/.junie/models/`)
 
@@ -37,11 +38,12 @@ bin/doctor junie
 
 | Path | What It Is For |
 | --- | --- |
+| `junie/config.json` | Global Junie config template (`${HOME}` expanded into `~/.junie/config.json` on install). |
 | `junie/rules/*.md` | Modular rule files stitched alphabetically into `~/.junie/AGENTS.md`. |
 | `junie/skills/mcporter-add/SKILL.md` | On-demand skill for adding a new MCP server to `.junie/mcporter.json` and generating its skill. |
 | `junie/skills/mcporter-migrate/SKILL.md` | On-demand skill for migrating `.junie/mcp/mcp.json` into `.junie/mcporter.json` and generating skills. |
 | `junie/skills/mcporter-sync/SKILL.md` | On-demand skill for generating/updating per-server bundled CLIs and skills from `.junie/mcporter.json`. |
 | `junie/skills/personal-voice/SKILL.md` | On-demand skill for writing docs in my voice when requested. |
 | `junie/manifest` | Maps static files and skills into `~/.junie/`. |
-| `junie/hooks/post-install` | Compiles `junie/rules/*.md` into `~/.junie/AGENTS.md`. |
-| `junie/hooks/doctor` | Checks that `~/.junie/AGENTS.md` matches the compiled rules. |
+| `junie/hooks/post-install` | Compiles `junie/rules/*.md` into `~/.junie/AGENTS.md` and renders `~/.junie/config.json`. |
+| `junie/hooks/doctor` | Checks that `~/.junie/AGENTS.md` and `~/.junie/config.json` match the repo sources. |

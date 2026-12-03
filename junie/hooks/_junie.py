@@ -1,13 +1,14 @@
-"""Helpers for stitching `junie/rules/*.md` into `~/.junie/AGENTS.md`.
+"""Helpers for stitching `junie/rules/*.md` into `~/.junie/AGENTS.md` and rendering `junie/config.json`.
 
 Keeping rules split by topic under `junie/rules/` is much easier to maintain
-than one giant `~/.junie/AGENTS.md`, and this module handles deterministic
-concatenation plus atomic updates.
+than one giant `~/.junie/AGENTS.md`, and `config.json` needs `${HOME}` expanded
+at install time so Junie gets concrete paths in `mcp-locations`.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import stat
 import tempfile
@@ -15,6 +16,7 @@ from pathlib import Path
 
 
 AGENTS_MODE = 0o644
+CONFIG_MODE = 0o644
 
 
 def discover_rule_files(rules_dir: Path) -> list[Path]:
@@ -199,4 +201,131 @@ def check_agents_md(system_dir: Path, target: Path) -> tuple[bool, str]:
         True,
         f"[OK] ~/.junie/AGENTS.md (sha256 {expected_sha[:12]}, mode {AGENTS_MODE:04o}, "
         f"{len(rule_files)} rule(s))",
+    )
+
+
+def render_config_json(system_dir: Path, home: Path | None = None) -> str:
+    """Expand `${HOME}` in `junie/config.json` and validate the resulting JSON."""
+    src_path = system_dir / "config.json"
+    if not src_path.is_file():
+        raise FileNotFoundError(f"missing config template: {src_path}")
+
+    resolved_home = str(home if home is not None else Path.home())
+    escaped_home = json.dumps(resolved_home)[1:-1]
+    raw = src_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    rendered = raw.replace("${HOME}", escaped_home)
+    json.loads(rendered)
+    return rendered
+
+
+def sync_config_json(
+    system_dir: Path, target: Path, home: Path | None = None
+) -> tuple[bool, str]:
+    """Render `junie/config.json` and sync `~/.junie/config.json` if missing or stale."""
+    try:
+        rendered = render_config_json(system_dir, home=home)
+    except (OSError, ValueError) as exc:
+        return False, f"[FAIL] {exc}"
+
+    if target.is_dir() and not target.is_symlink():
+        return False, f"[FAIL] target is a directory: ~/.junie/config.json ({target})"
+
+    expected_sha = sha256_bytes(rendered.encode("utf-8"))
+    exists = target.exists() or target.is_symlink()
+
+    if not exists:
+        try:
+            atomic_write_text(target, rendered, CONFIG_MODE)
+        except OSError as exc:
+            return False, f"[FAIL] could not install ~/.junie/config.json: {exc}"
+        return True, f"[INSTALLED] ~/.junie/config.json (mode {CONFIG_MODE:04o})"
+
+    if target.is_symlink():
+        reason = "broken symlink replaced" if not target.exists() else "symlink replaced"
+        try:
+            atomic_write_text(target, rendered, CONFIG_MODE)
+        except OSError as exc:
+            return False, f"[FAIL] could not update ~/.junie/config.json: {exc}"
+        return True, f"[UPDATED] ~/.junie/config.json ({reason})"
+
+    try:
+        actual_sha = sha256_file(target)
+        actual_mode = stat.S_IMODE(target.stat().st_mode)
+    except OSError as exc:
+        return False, f"[FAIL] cannot inspect ~/.junie/config.json: {exc}"
+
+    if actual_sha != expected_sha:
+        try:
+            atomic_write_text(target, rendered, CONFIG_MODE)
+        except OSError as exc:
+            return False, f"[FAIL] could not update ~/.junie/config.json: {exc}"
+        return (
+            True,
+            f"[UPDATED] ~/.junie/config.json (sha256 {actual_sha[:12]} -> {expected_sha[:12]})",
+        )
+
+    if actual_mode != CONFIG_MODE:
+        try:
+            os.chmod(target, CONFIG_MODE)
+        except OSError as exc:
+            return False, f"[FAIL] could not chmod ~/.junie/config.json: {exc}"
+        return (
+            True,
+            f"[UPDATED] ~/.junie/config.json (mode {actual_mode:04o} -> {CONFIG_MODE:04o})",
+        )
+
+    return True, "[OK] ~/.junie/config.json (unchanged)"
+
+
+def check_config_json(
+    system_dir: Path, target: Path, home: Path | None = None
+) -> tuple[bool, str]:
+    """Verify `~/.junie/config.json` is a regular file matching rendered `config.json`."""
+    try:
+        rendered = render_config_json(system_dir, home=home)
+    except (OSError, ValueError) as exc:
+        return False, f"[FAIL] {exc}"
+
+    if not target.exists() and not target.is_symlink():
+        return False, f"[FAIL] missing: ~/.junie/config.json ({target})"
+
+    if target.is_symlink():
+        link_target = os.readlink(target)
+        if not target.exists():
+            return False, f"[FAIL] broken symlink: ~/.junie/config.json -> {link_target}"
+        return (
+            False,
+            f"[FAIL] symlink (expected regular file): ~/.junie/config.json -> {link_target}",
+        )
+
+    if target.is_dir():
+        return (
+            False,
+            f"[FAIL] expected file, found directory: ~/.junie/config.json ({target})",
+        )
+
+    expected_sha = sha256_bytes(rendered.encode("utf-8"))
+    try:
+        actual_sha = sha256_file(target)
+        actual_mode = stat.S_IMODE(target.stat().st_mode)
+    except OSError as exc:
+        return False, f"[FAIL] cannot inspect ~/.junie/config.json: {exc}"
+
+    if actual_sha != expected_sha:
+        return (
+            False,
+            f"[FAIL] sha256 mismatch: ~/.junie/config.json "
+            f"(expected {expected_sha[:12]} != local {actual_sha[:12]})",
+        )
+
+    if actual_mode != CONFIG_MODE:
+        return (
+            False,
+            f"[FAIL] mode mismatch: ~/.junie/config.json "
+            f"(expected {CONFIG_MODE:04o}, got {actual_mode:04o})",
+        )
+
+    return (
+        True,
+        f"[OK] ~/.junie/config.json (sha256 {expected_sha[:12]}, mode {CONFIG_MODE:04o})",
     )

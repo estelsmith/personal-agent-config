@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Health check hook for `junie` (`~/.junie/AGENTS.md` rendered from `junie/rules/*.md`)."""
+"""Health check hook for `junie` (`~/.junie/AGENTS.md` and `~/.junie/config.json`)."""
 
 from __future__ import annotations
 
@@ -7,18 +7,23 @@ import os
 import sys
 from pathlib import Path
 
-from _junie import check_agents_md
+from _junie import check_agents_md, check_config_json
 
 
 def main() -> int:
-    """Check whether `~/.junie/AGENTS.md` matches the compiled rules."""
+    """Check whether `~/.junie/AGENTS.md` and `~/.junie/config.json` match rendered sources."""
     home = Path.home()
     system_dir = Path(os.environ.get("SYSTEM_DIR") or Path(__file__).resolve().parent.parent)
-    target = home / ".junie" / "AGENTS.md"
+    agents_target = home / ".junie" / "AGENTS.md"
+    config_target = home / ".junie" / "config.json"
 
-    ok, msg = check_agents_md(system_dir, target)
-    print(msg)
-    return 0 if ok else 1
+    agents_ok, agents_msg = check_agents_md(system_dir, agents_target)
+    print(agents_msg)
+
+    config_ok, config_msg = check_config_json(system_dir, config_target, home=home)
+    print(config_msg)
+
+    return 0 if (agents_ok and config_ok) else 1
 
 
 if __name__ == "__main__":

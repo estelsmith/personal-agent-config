@@ -1,5 +1,5 @@
 # <mode> <source> <target> [sync|seed|sync-or-seed]
-# Static ~/.junie/ files and skills live here; ~/.junie/AGENTS.md is built from rules/*.md by hooks/post-install.
+# Static ~/.junie/ skills live here; ~/.junie/AGENTS.md (from rules/*.md) and ~/.junie/config.json (${HOME} expanded) are built by hooks/post-install.
 0644 skills/mcporter-add/SKILL.md ~/.junie/skills/mcporter-add/SKILL.md
 0644 skills/mcporter-migrate/SKILL.md ~/.junie/skills/mcporter-migrate/SKILL.md
 0644 skills/mcporter-sync/SKILL.md ~/.junie/skills/mcporter-sync/SKILL.md

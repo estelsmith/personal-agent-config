@@ -1469,10 +1469,12 @@ sys.exit(0)
         self.assertIn("Mise environment missing OPENAI_BASE_URL, OPENAI_API_KEY", doc_no_env.stdout)
 
     def test_junie_install_and_doctor(self) -> None:
-        """Verify `junie` rule compilation, skills sync, and doctor drift/symlink checks."""
+        """Verify `junie` rule compilation, config rendering, skills sync, and doctor checks."""
         agents_path = self.home / ".junie" / "AGENTS.md"
+        config_path = self.home / ".junie" / "config.json"
         skill_path = self.home / ".junie" / "skills" / "personal-voice" / "SKILL.md"
         repo_skill_path = REPO_ROOT / "junie" / "skills" / "personal-voice" / "SKILL.md"
+        repo_config_path = REPO_ROOT / "junie" / "config.json"
         rule_files = sorted(
             (REPO_ROOT / "junie" / "rules").glob("*.md"),
             key=lambda p: p.name,
@@ -1485,27 +1487,34 @@ sys.exit(0)
             )
             + "\n"
         )
+        expected_config = (
+            repo_config_path.read_text(encoding="utf-8")
+            .replace("\r\n", "\n")
+            .replace("${HOME}", json.dumps(str(self.home))[1:-1])
+        )
         expected_skill = repo_skill_path.read_text(encoding="utf-8")
 
         # Personal voice is an on-demand skill, not compiled into global rules.
         self.assertFalse((REPO_ROOT / "junie" / "rules" / "personal-voice.md").exists())
         self.assertTrue(repo_skill_path.is_file())
 
-        # Pre-install doctor fails because ~/.junie/AGENTS.md and the skill are missing.
+        # Pre-install doctor fails because ~/.junie/AGENTS.md, config.json, and the skill are missing.
         pre = self._run(BIN_DOCTOR, ["junie"])
         self.assertEqual(pre.returncode, 1)
         self.assertIn("missing: ~/.junie/skills/personal-voice/SKILL.md", pre.stdout)
         self.assertIn("missing: ~/.junie/AGENTS.md", pre.stdout)
+        self.assertIn("missing: ~/.junie/config.json", pre.stdout)
 
-        # Dry run must not create ~/.junie/AGENTS.md or ~/.junie/skills/*/SKILL.md.
+        # Dry run must not create ~/.junie/AGENTS.md, config.json, or ~/.junie/skills/*/SKILL.md.
         dry = self._run(BIN_INSTALL, ["--dry-run", "junie"])
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
         self.assertFalse(agents_path.exists())
+        self.assertFalse(config_path.exists())
         self.assertFalse(skill_path.exists())
         self.assertIn("installed=4", dry.stdout)
         self.assertIn("hook=dry-run", dry.stdout)
 
-        # Install creates the skills and ~/.junie/AGENTS.md with mode 0644.
+        # Install creates the skills, ~/.junie/AGENTS.md, and ~/.junie/config.json with mode 0644.
         inst = self._run(BIN_INSTALL, ["junie"])
         self.assertEqual(inst.returncode, 0, inst.stdout + inst.stderr)
         self.assertIn("installed=4", inst.stdout)
@@ -1514,6 +1523,7 @@ sys.exit(0)
         self.assertIn("[INSTALLED] ~/.junie/skills/mcporter-sync/SKILL.md", inst.stdout)
         self.assertIn("[INSTALLED] ~/.junie/skills/personal-voice/SKILL.md", inst.stdout)
         self.assertIn("[INSTALLED] ~/.junie/AGENTS.md", inst.stdout)
+        self.assertIn("[INSTALLED] ~/.junie/config.json", inst.stdout)
         for skill_name in ("mcporter-add", "mcporter-migrate", "mcporter-sync"):
             extra_skill = self.home / ".junie" / "skills" / skill_name / "SKILL.md"
             self.assertTrue(extra_skill.is_file())
@@ -1527,12 +1537,24 @@ sys.exit(0)
         self.assertEqual(stat.S_IMODE(agents_path.stat().st_mode), 0o644)
         self.assertEqual(agents_path.read_text(encoding="utf-8"), expected_text)
         self.assertNotIn("Personal Voice & Documentation Style", expected_text)
+        self.assertTrue(config_path.is_file())
+        self.assertFalse(config_path.is_symlink())
+        self.assertEqual(stat.S_IMODE(config_path.stat().st_mode), 0o644)
+        self.assertEqual(config_path.read_text(encoding="utf-8"), expected_config)
+        self.assertEqual(
+            json.loads(config_path.read_text(encoding="utf-8")),
+            {
+                "mcp-default-locations": False,
+                "mcp-locations": [f"{self.home}/.junie/mcp/"],
+            },
+        )
 
         # Doctor passes now.
         doc_ok = self._run(BIN_DOCTOR, ["junie"])
         self.assertEqual(doc_ok.returncode, 0, doc_ok.stdout + doc_ok.stderr)
         self.assertIn("[OK] ~/.junie/skills/personal-voice/SKILL.md", doc_ok.stdout)
         self.assertIn("[OK] ~/.junie/AGENTS.md", doc_ok.stdout)
+        self.assertIn("[OK] ~/.junie/config.json", doc_ok.stdout)
 
         # Re-running install is idempotent.
         reinst = self._run(BIN_INSTALL, ["junie"])
@@ -1543,6 +1565,7 @@ sys.exit(0)
             f"[OK] ~/.junie/AGENTS.md (unchanged, {len(rule_files)} rule(s))",
             reinst.stdout,
         )
+        self.assertIn("[OK] ~/.junie/config.json (unchanged)", reinst.stdout)
 
         # Content drift triggers doctor failure and install repair.
         agents_path.write_text("# stale\n", encoding="utf-8")
@@ -1578,6 +1601,42 @@ sys.exit(0)
         self.assertIn("symlink replaced", fix_sym.stdout)
         self.assertFalse(agents_path.is_symlink())
         self.assertEqual(agents_path.read_text(encoding="utf-8"), expected_text)
+
+        # Config drift, mode drift, and symlink replacement for ~/.junie/config.json.
+        config_path.write_text("{}\n", encoding="utf-8")
+        doc_cfg_drift = self._run(BIN_DOCTOR, ["junie"])
+        self.assertEqual(doc_cfg_drift.returncode, 1)
+        self.assertIn("sha256 mismatch: ~/.junie/config.json", doc_cfg_drift.stdout)
+
+        fix_cfg_content = self._run(BIN_INSTALL, ["junie"])
+        self.assertEqual(fix_cfg_content.returncode, 0, fix_cfg_content.stdout + fix_cfg_content.stderr)
+        self.assertIn("[UPDATED] ~/.junie/config.json", fix_cfg_content.stdout)
+        self.assertEqual(config_path.read_text(encoding="utf-8"), expected_config)
+
+        config_path.chmod(0o600)
+        doc_cfg_mode = self._run(BIN_DOCTOR, ["junie"])
+        self.assertEqual(doc_cfg_mode.returncode, 1)
+        self.assertIn("mode mismatch: ~/.junie/config.json", doc_cfg_mode.stdout)
+
+        fix_cfg_mode = self._run(BIN_INSTALL, ["junie"])
+        self.assertEqual(fix_cfg_mode.returncode, 0, fix_cfg_mode.stdout + fix_cfg_mode.stderr)
+        self.assertIn("mode 0600 -> 0644", fix_cfg_mode.stdout)
+        self.assertEqual(stat.S_IMODE(config_path.stat().st_mode), 0o644)
+
+        cfg_sentinel = self.tmp / "junie-config-sentinel.json"
+        cfg_sentinel.write_text("keep-me\n", encoding="utf-8")
+        config_path.unlink()
+        config_path.symlink_to(cfg_sentinel)
+        doc_cfg_sym = self._run(BIN_DOCTOR, ["junie"])
+        self.assertEqual(doc_cfg_sym.returncode, 1)
+        self.assertIn("symlink (expected regular file): ~/.junie/config.json", doc_cfg_sym.stdout)
+
+        fix_cfg_sym = self._run(BIN_INSTALL, ["junie"])
+        self.assertEqual(fix_cfg_sym.returncode, 0, fix_cfg_sym.stdout + fix_cfg_sym.stderr)
+        self.assertIn("symlink replaced", fix_cfg_sym.stdout)
+        self.assertFalse(config_path.is_symlink())
+        self.assertEqual(config_path.read_text(encoding="utf-8"), expected_config)
+        self.assertEqual(cfg_sentinel.read_text(encoding="utf-8"), "keep-me\n")
 
     def test_junie_multiple_rules_concatenation(self) -> None:
         """Verify `junie/rules/*.md` sort order, blank-file rejection, and empty-dir errors."""

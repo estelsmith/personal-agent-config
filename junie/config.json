@@ -1,0 +1,6 @@
+{
+    "mcp-default-locations": false,
+    "mcp-locations": [
+        "${HOME}/.junie/mcp/"
+    ]
+}
