@@ -4,12 +4,6 @@ Random things I want to be consolidated/fixed in my personal agent configuration
 
 ## Items
 
-- How can we remove the system `python` dependency from the `doctor`/`install` commands?
-    - Maybe pure bash?
-    - Maybe bootstrap Mise before anything else with Python as the only pre-installed tool?
-- Why `python3` instead of `python` in CLI? Both are in Mise, so maybe switch to `python` so it always uses the current version.
-- The CLI tooling for `doctor`/`install` is pretty garbage. It needs to be rewritten to be more coherent.
-  - This is what you get for blindly vibe-coding a CLI tool without quality enforcement. LLMs can reason about this shit but humans can't.
 - `safehouse` is not being installed/managed by this repo. It's expected to already exist. It should be installed by Mise.
 - I want to get rid of homebrew completely in exchange for Mise.
   - The only hard requirement for my agent config is that Mise be installed. May create a simple `bootstrap.sh` that downloads/installs the latest version to get things going.
