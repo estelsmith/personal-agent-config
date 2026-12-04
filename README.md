@@ -35,8 +35,8 @@ Every system follows the same layout:
 └── ...                  # System-specific configs, rules, skills, or services
 ```
 
-- **System auto-discovery:** `bin/install` and `bin/doctor` pick up any top-level directory containing a `manifest` file or a `hooks/` folder (ignoring dotfiles, `bin/`, `tests/`, and `__pycache__/`). They process systems alphabetically rather than resolving a dependency graph, which mostly doesn't matter except on a brand-new machine where `mise` has to exist before `docmancer`.
-- **Manifest syncing:** Each line in `<system>/manifest` uses `<mode> <source> <target> [sync|seed|sync-or-seed]`:
+- **System auto-discovery:** `bin/install` and `bin/doctor` pick up any top-level directory containing a `manifest` file or a `hooks/` folder (ignoring dotfiles, `bin/`, `tests/`, and `__pycache__/`). Systems are ordered topologically from optional `depends <system> ...` directives in manifests (breaking ties alphabetically), so prerequisites like `mise` run before `docmancer` and `steel-browser`.
+- **Manifest syncing:** Each line in `<system>/manifest` uses `<mode> <source> <target> [sync|seed|sync-or-seed]` (plus optional `depends <system> ...` lines):
   - **sync:** (default) Atomically writes the file if it's missing, its SHA-256 hash differs from the repo, its permissions differ, or the target is a symlink.
   - **seed:** Copies `<source>` to `<target>` only when the target doesn't exist yet, preserving local edits and secrets afterward.
   - **sync-or-seed:** (`<primary>|<seed>`) Syncs `<primary>` when it exists in the repo (for example, a gitignored `.env`), or falls back to seeding `<seed>` (like `.env.example`).
@@ -68,7 +68,7 @@ Installs or updates manifest files and runs `pre-install` / `post-install` hooks
 
 - **`-n`, `--dry-run`:** Preview planned installs, updates, seeds, and hooks without modifying disk or running hooks.
 - **`--no-hooks`:** Sync manifest files only, skipping `pre-install` and `post-install` hooks.
-- **`-f`, `--force`:** Reinstall `sync` files even when SHA-256 and permissions already match (also sets `FILES_CHANGED=1` for `post-install` hooks).
+- **`-f`, `--force`:** Reinstall `sync` files even when SHA-256 and permissions already match (also exports `FORCE=1` to `pre-install` / `post-install` hooks).
 - **`--list`:** List discovered system names and exit.
 
 ### `bin/doctor [OPTIONS] [SYSTEM ...]`
@@ -91,8 +91,8 @@ Create a top-level `<system>/` directory with a `manifest` file, a `hooks/` fold
    0600 .env|.env.example ~/.config/my-agent/.env        sync-or-seed
    ```
 2. Optionally add executable (`0755`) hook scripts under `<system>/hooks/`:
-   - **`hooks/pre-install`:** Runs before manifest sync (`REPO_ROOT`, `SYSTEM_NAME`, `SYSTEM_DIR`).
-   - **`hooks/post-install`:** Runs after manifest sync (`REPO_ROOT`, `SYSTEM_NAME`, `SYSTEM_DIR`, `FILES_INSTALLED`, `FILES_UPDATED`, `FILES_SEEDED`, `FILES_UNCHANGED`, `FILES_CHANGED`).
+   - **`hooks/pre-install`:** Runs before manifest sync (`REPO_ROOT`, `SYSTEM_NAME`, `SYSTEM_DIR`, `FORCE`).
+   - **`hooks/post-install`:** Runs after manifest sync (`REPO_ROOT`, `SYSTEM_NAME`, `SYSTEM_DIR`, `FILES_INSTALLED`, `FILES_UPDATED`, `FILES_SEEDED`, `FILES_UNCHANGED`, `FILES_CHANGED`, `FORCE`).
    - **`hooks/doctor`:** Runs after manifest checks (`REPO_ROOT`, `SYSTEM_NAME`, `SYSTEM_DIR`). Lines prefixed with `[FAIL] ` show up in the `Failed Checks:` summary.
 
 ## Tests

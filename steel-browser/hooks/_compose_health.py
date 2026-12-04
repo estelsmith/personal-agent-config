@@ -8,48 +8,27 @@ Shared by `doctor` (which fails on stopped containers) and `post-install`
 from __future__ import annotations
 
 import argparse
-import json
-import os
-import subprocess
 import sys
-import urllib.error
-import urllib.request
 from pathlib import Path
+
+_BIN_DIR = str(Path(__file__).resolve().parents[2] / "bin")
+if _BIN_DIR not in sys.path:
+    sys.path.insert(0, _BIN_DIR)
+
+from _compose import (
+    check_compose_stack as _check_compose_stack,
+    check_docker_daemon,
+    check_http_endpoint as _check_http_endpoint,
+    parse_compose_ps_json,
+)
 
 
 DEFAULT_HEALTH_URL = "http://127.0.0.1:3000/v1/health"
 
 
-def parse_compose_ps_json(output: str) -> list[dict]:
-    """Parse either a JSON array or NDJSON lines from `docker compose ps --format json`."""
-    text = output.strip()
-    if not text:
-        return []
-    if text.startswith("["):
-        data = json.loads(text)
-        return [item for item in data if isinstance(item, dict)]
-    items: list[dict] = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        parsed = json.loads(line)
-        if isinstance(parsed, dict):
-            items.append(parsed)
-    return items
-
-
 def check_http_endpoint(url: str, *, fail_prefix: str = "[FAIL]") -> tuple[bool, str]:
     """Probe Steel Browser's health URL and accept any 2xx-4xx HTTP response."""
-    try:
-        with urllib.request.urlopen(url, timeout=3.0) as resp:
-            return True, f"[OK] steel-browser endpoint {url} responded HTTP {resp.status}"
-    except urllib.error.HTTPError as exc:
-        if exc.code < 500:
-            return True, f"[OK] steel-browser endpoint {url} reachable (HTTP {exc.code})"
-        return False, f"{fail_prefix} steel-browser endpoint {url} returned HTTP {exc.code}"
-    except Exception as exc:
-        return False, f"{fail_prefix} steel-browser endpoint {url} unreachable: {exc}"
+    return _check_http_endpoint(url, label="steel-browser", fail_prefix=fail_prefix)
 
 
 def check_compose_stack(
@@ -60,95 +39,16 @@ def check_compose_stack(
     fail_prefix: str = "[FAIL]",
 ) -> tuple[bool, list[str]]:
     """Verify every service in `docker-compose.yml` is running/healthy and Steel answers HTTP."""
-    if not compose_file.is_file():
-        return False, [f"{fail_prefix} missing {compose_file}"]
-
-    base_cmd = [
-        "docker",
-        "compose",
-        "--project-directory",
-        str(target_dir),
-        "-f",
-        str(compose_file),
-    ]
-
-    svc_proc = subprocess.run(
-        [*base_cmd, "config", "--services"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
+    return _check_compose_stack(
+        target_dir,
+        compose_file,
+        endpoint_service="steel-browser",
+        endpoint_label="steel-browser",
+        default_health_url=DEFAULT_HEALTH_URL,
+        health_url_env="STEEL_HEALTH_URL",
+        health_url=health_url,
+        fail_prefix=fail_prefix,
     )
-    if svc_proc.returncode != 0:
-        return False, [
-            f"{fail_prefix} docker compose config failed: {svc_proc.stderr.strip()}"
-        ]
-
-    expected_services = [
-        line.strip() for line in svc_proc.stdout.splitlines() if line.strip()
-    ]
-
-    ps_proc = subprocess.run(
-        [*base_cmd, "ps", "--all", "--format", "json"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    if ps_proc.returncode != 0:
-        return False, [
-            f"{fail_prefix} docker compose ps failed: {ps_proc.stderr.strip()}"
-        ]
-
-    try:
-        containers = parse_compose_ps_json(ps_proc.stdout)
-    except json.JSONDecodeError as exc:
-        return False, [
-            f"{fail_prefix} could not parse docker compose ps JSON output: {exc}"
-        ]
-
-    by_service = {c.get("Service"): c for c in containers if c.get("Service")}
-
-    ok = True
-    messages: list[str] = []
-    steel_running = False
-    for svc in expected_services:
-        container = by_service.get(svc)
-        if container is None:
-            messages.append(
-                f"{fail_prefix} service '{svc}' has no container (stack not running)"
-            )
-            ok = False
-            continue
-
-        state = str(container.get("State", "")).lower()
-        health = str(container.get("Health", "")).lower()
-
-        if state != "running":
-            messages.append(
-                f"{fail_prefix} service '{svc}' is not running (state={state or 'unknown'})"
-            )
-            ok = False
-            continue
-
-        if health and health != "healthy":
-            messages.append(
-                f"{fail_prefix} service '{svc}' is unhealthy (state={state}, health={health})"
-            )
-            ok = False
-            continue
-
-        health_label = health if health else "no healthcheck"
-        messages.append(f"[OK] service '{svc}' running ({health_label})")
-        if svc == "steel-browser":
-            steel_running = True
-
-    if steel_running:
-        url = health_url or os.environ.get("STEEL_HEALTH_URL", DEFAULT_HEALTH_URL)
-        http_ok, http_msg = check_http_endpoint(url, fail_prefix=fail_prefix)
-        messages.append(http_msg)
-        if not http_ok:
-            ok = False
-
-    return ok, messages
 
 
 def main(argv: list[str] | None = None) -> int:

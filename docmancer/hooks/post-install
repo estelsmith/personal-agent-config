@@ -3,25 +3,31 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from pathlib import Path
+
+_BIN_DIR = str(Path(__file__).resolve().parents[2] / "bin")
+if _BIN_DIR not in sys.path:
+    sys.path.insert(0, _BIN_DIR)
 
 from _docmancer import (
     probe_module,
     probe_playwright_chromium,
     resolve_docmancer_interpreter,
 )
+from _lib import find_mise_bin
+
+DEFAULT_INSTALL_TIMEOUT = 600.0
 
 
 def main() -> int:
     """Install Playwright's Chromium browser for `docmancer --browser` when missing."""
     home = Path.home()
-    mise_bin = home / "bin" / "mise"
+    mise_bin = find_mise_bin(home)
 
-    if not (mise_bin.is_file() and os.access(mise_bin, os.X_OK)):
-        print("[SKIP] ~/bin/mise is not installed yet (run bin/install mise, then bin/install docmancer)")
+    if mise_bin is None:
+        print("[SKIP] mise is not installed yet (run bin/install mise, then bin/install docmancer)")
         return 0
 
     interp, err = resolve_docmancer_interpreter(mise_bin, home)
@@ -40,12 +46,23 @@ def main() -> int:
         print("[OK] docmancer playwright chromium browser is already installed")
         return 0
 
-    install_res = subprocess.run(
-        [interp, "-m", "playwright", "install", "chromium"],
-        cwd=str(home),
-        capture_output=True,
-        text=True,
-    )
+    try:
+        install_res = subprocess.run(
+            [interp, "-m", "playwright", "install", "chromium"],
+            cwd=str(home),
+            capture_output=True,
+            text=True,
+            timeout=DEFAULT_INSTALL_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        print(
+            f"[FAIL] installing docmancer playwright chromium browser timed out after {int(DEFAULT_INSTALL_TIMEOUT)}s"
+        )
+        return 1
+    except OSError as exc:
+        print(f"[FAIL] could not execute playwright installer: {exc}")
+        return 1
+
     if install_res.returncode != 0:
         detail = install_res.stderr.strip() or install_res.stdout.strip() or f"exit {install_res.returncode}"
         print(f"[FAIL] failed to install docmancer playwright chromium browser: {detail}")

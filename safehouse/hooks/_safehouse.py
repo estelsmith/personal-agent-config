@@ -7,12 +7,21 @@ expects concrete paths rather than shell variables.
 
 from __future__ import annotations
 
-import hashlib
 import json
-import os
-import stat
-import tempfile
+import sys
 from pathlib import Path
+
+_BIN_DIR = str(Path(__file__).resolve().parents[2] / "bin")
+if _BIN_DIR not in sys.path:
+    sys.path.insert(0, _BIN_DIR)
+
+from _lib import (
+    atomic_write_text,
+    check_rendered_file,
+    sha256_bytes,
+    sha256_file,
+    sync_rendered_file,
+)
 
 
 ACP_MODE = 0o644
@@ -70,41 +79,12 @@ def render_acp_json(system_dir: Path, home: Path | None = None) -> str:
     return rendered
 
 
-def sha256_bytes(data: bytes) -> str:
-    """Compute the hex SHA-256 digest for raw bytes."""
-    return hashlib.sha256(data).hexdigest()
-
-
-def sha256_file(path: Path) -> str:
-    """Compute the hex SHA-256 digest for a file."""
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        while True:
-            chunk = fh.read(65536)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def atomic_write_text(dst: Path, content: str, mode: int = ACP_MODE) -> None:
-    """Write UTF-8 text to `dst` through a temp file and `os.replace`."""
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", dir=str(dst.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(content.encode("utf-8"))
-        os.chmod(tmp_path, mode)
-        os.replace(tmp_path, dst)
-    except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise
-
-
 def sync_acp_json(
-    system_dir: Path, target: Path, home: Path | None = None
+    system_dir: Path,
+    target: Path,
+    home: Path | None = None,
+    *,
+    force: bool = False,
 ) -> tuple[bool, str]:
     """Render `safehouse/acp.json` and sync `~/.jetbrains/acp.json` if missing or stale."""
     try:
@@ -112,54 +92,13 @@ def sync_acp_json(
     except (OSError, ValueError) as exc:
         return False, f"[FAIL] {exc}"
 
-    if target.is_dir() and not target.is_symlink():
-        return False, f"[FAIL] target is a directory: ~/.jetbrains/acp.json ({target})"
-
-    expected_sha = sha256_bytes(rendered.encode("utf-8"))
-    exists = target.exists() or target.is_symlink()
-
-    if not exists:
-        try:
-            atomic_write_text(target, rendered, ACP_MODE)
-        except OSError as exc:
-            return False, f"[FAIL] could not install ~/.jetbrains/acp.json: {exc}"
-        return True, f"[INSTALLED] ~/.jetbrains/acp.json (mode {ACP_MODE:04o})"
-
-    if target.is_symlink():
-        reason = "broken symlink replaced" if not target.exists() else "symlink replaced"
-        try:
-            atomic_write_text(target, rendered, ACP_MODE)
-        except OSError as exc:
-            return False, f"[FAIL] could not update ~/.jetbrains/acp.json: {exc}"
-        return True, f"[UPDATED] ~/.jetbrains/acp.json ({reason})"
-
-    try:
-        actual_sha = sha256_file(target)
-        actual_mode = stat.S_IMODE(target.stat().st_mode)
-    except OSError as exc:
-        return False, f"[FAIL] cannot inspect ~/.jetbrains/acp.json: {exc}"
-
-    if actual_sha != expected_sha:
-        try:
-            atomic_write_text(target, rendered, ACP_MODE)
-        except OSError as exc:
-            return False, f"[FAIL] could not update ~/.jetbrains/acp.json: {exc}"
-        return (
-            True,
-            f"[UPDATED] ~/.jetbrains/acp.json (sha256 {actual_sha[:12]} -> {expected_sha[:12]})",
-        )
-
-    if actual_mode != ACP_MODE:
-        try:
-            os.chmod(target, ACP_MODE)
-        except OSError as exc:
-            return False, f"[FAIL] could not chmod ~/.jetbrains/acp.json: {exc}"
-        return (
-            True,
-            f"[UPDATED] ~/.jetbrains/acp.json (mode {actual_mode:04o} -> {ACP_MODE:04o})",
-        )
-
-    return True, "[OK] ~/.jetbrains/acp.json (unchanged)"
+    return sync_rendered_file(
+        target,
+        rendered,
+        mode=ACP_MODE,
+        label="~/.jetbrains/acp.json",
+        force=force,
+    )
 
 
 def check_acp_json(
@@ -171,52 +110,17 @@ def check_acp_json(
     except (OSError, ValueError) as exc:
         return False, f"[FAIL] {exc}"
 
-    if not target.exists() and not target.is_symlink():
-        return False, f"[FAIL] missing: ~/.jetbrains/acp.json ({target})"
-
-    if target.is_symlink():
-        link_target = os.readlink(target)
-        if not target.exists():
-            return False, f"[FAIL] broken symlink: ~/.jetbrains/acp.json -> {link_target}"
-        return (
-            False,
-            f"[FAIL] symlink (expected regular file): ~/.jetbrains/acp.json -> {link_target}",
-        )
-
-    if target.is_dir():
-        return (
-            False,
-            f"[FAIL] expected file, found directory: ~/.jetbrains/acp.json ({target})",
-        )
-
-    expected_sha = sha256_bytes(rendered.encode("utf-8"))
-    try:
-        actual_sha = sha256_file(target)
-        actual_mode = stat.S_IMODE(target.stat().st_mode)
-    except OSError as exc:
-        return False, f"[FAIL] cannot inspect ~/.jetbrains/acp.json: {exc}"
-
-    if actual_sha != expected_sha:
-        return (
-            False,
-            f"[FAIL] sha256 mismatch: ~/.jetbrains/acp.json "
-            f"(expected {expected_sha[:12]} != local {actual_sha[:12]})",
-        )
-
-    if actual_mode != ACP_MODE:
-        return (
-            False,
-            f"[FAIL] mode mismatch: ~/.jetbrains/acp.json "
-            f"(expected {ACP_MODE:04o}, got {actual_mode:04o})",
-        )
-
-    return (
-        True,
-        f"[OK] ~/.jetbrains/acp.json (sha256 {expected_sha[:12]}, mode {ACP_MODE:04o})",
+    return check_rendered_file(
+        target,
+        rendered,
+        mode=ACP_MODE,
+        label="~/.jetbrains/acp.json",
     )
 
 
-def sync_local_profile(system_dir: Path, target: Path) -> tuple[bool, str]:
+def sync_local_profile(
+    system_dir: Path, target: Path, *, force: bool = False
+) -> tuple[bool, str]:
     """Render `safehouse/policies/*.sb` and sync `~/.config/safehouse/junie-local.sb`."""
     policies_dir = system_dir / "policies"
     try:
@@ -224,85 +128,13 @@ def sync_local_profile(system_dir: Path, target: Path) -> tuple[bool, str]:
     except (OSError, ValueError) as exc:
         return False, f"[FAIL] {exc}"
 
-    if target.is_dir() and not target.is_symlink():
-        return (
-            False,
-            f"[FAIL] target is a directory: ~/.config/safehouse/junie-local.sb ({target})",
-        )
-
-    expected_sha = sha256_bytes(rendered.encode("utf-8"))
-    exists = target.exists() or target.is_symlink()
-
-    if not exists:
-        try:
-            atomic_write_text(target, rendered, POLICY_MODE)
-        except OSError as exc:
-            return (
-                False,
-                f"[FAIL] could not install ~/.config/safehouse/junie-local.sb: {exc}",
-            )
-        return (
-            True,
-            f"[INSTALLED] ~/.config/safehouse/junie-local.sb (mode {POLICY_MODE:04o}, "
-            f"from {len(policy_files)} policy file(s))",
-        )
-
-    if target.is_symlink():
-        reason = "broken symlink replaced" if not target.exists() else "symlink replaced"
-        try:
-            atomic_write_text(target, rendered, POLICY_MODE)
-        except OSError as exc:
-            return (
-                False,
-                f"[FAIL] could not update ~/.config/safehouse/junie-local.sb: {exc}",
-            )
-        return (
-            True,
-            f"[UPDATED] ~/.config/safehouse/junie-local.sb ({reason}, "
-            f"from {len(policy_files)} policy file(s))",
-        )
-
-    try:
-        actual_sha = sha256_file(target)
-        actual_mode = stat.S_IMODE(target.stat().st_mode)
-    except OSError as exc:
-        return (
-            False,
-            f"[FAIL] cannot inspect ~/.config/safehouse/junie-local.sb: {exc}",
-        )
-
-    if actual_sha != expected_sha:
-        try:
-            atomic_write_text(target, rendered, POLICY_MODE)
-        except OSError as exc:
-            return (
-                False,
-                f"[FAIL] could not update ~/.config/safehouse/junie-local.sb: {exc}",
-            )
-        return (
-            True,
-            f"[UPDATED] ~/.config/safehouse/junie-local.sb "
-            f"(sha256 {actual_sha[:12]} -> {expected_sha[:12]}, "
-            f"from {len(policy_files)} policy file(s))",
-        )
-
-    if actual_mode != POLICY_MODE:
-        try:
-            os.chmod(target, POLICY_MODE)
-        except OSError as exc:
-            return (
-                False,
-                f"[FAIL] could not chmod ~/.config/safehouse/junie-local.sb: {exc}",
-            )
-        return (
-            True,
-            f"[UPDATED] ~/.config/safehouse/junie-local.sb "
-            f"(mode {actual_mode:04o} -> {POLICY_MODE:04o})",
-        )
-
-    return (
-        True,
-        f"[OK] ~/.config/safehouse/junie-local.sb (unchanged, {len(policy_files)} policy file(s))",
+    return sync_rendered_file(
+        target,
+        rendered,
+        mode=POLICY_MODE,
+        label="~/.config/safehouse/junie-local.sb",
+        ok_suffix=f"{len(policy_files)} policy file(s)",
+        force=force,
     )
 
 
@@ -314,56 +146,10 @@ def check_local_profile(system_dir: Path, target: Path) -> tuple[bool, str]:
     except (OSError, ValueError) as exc:
         return False, f"[FAIL] {exc}"
 
-    if not target.exists() and not target.is_symlink():
-        return (
-            False,
-            f"[FAIL] missing: ~/.config/safehouse/junie-local.sb ({target})",
-        )
-
-    if target.is_symlink():
-        link_target = os.readlink(target)
-        if not target.exists():
-            return (
-                False,
-                f"[FAIL] broken symlink: ~/.config/safehouse/junie-local.sb -> {link_target}",
-            )
-        return (
-            False,
-            f"[FAIL] symlink (expected regular file): ~/.config/safehouse/junie-local.sb -> {link_target}",
-        )
-
-    if target.is_dir():
-        return (
-            False,
-            f"[FAIL] expected file, found directory: ~/.config/safehouse/junie-local.sb ({target})",
-        )
-
-    expected_sha = sha256_bytes(rendered.encode("utf-8"))
-    try:
-        actual_sha = sha256_file(target)
-        actual_mode = stat.S_IMODE(target.stat().st_mode)
-    except OSError as exc:
-        return (
-            False,
-            f"[FAIL] cannot inspect ~/.config/safehouse/junie-local.sb: {exc}",
-        )
-
-    if actual_sha != expected_sha:
-        return (
-            False,
-            f"[FAIL] sha256 mismatch: ~/.config/safehouse/junie-local.sb "
-            f"(expected {expected_sha[:12]} != local {actual_sha[:12]})",
-        )
-
-    if actual_mode != POLICY_MODE:
-        return (
-            False,
-            f"[FAIL] mode mismatch: ~/.config/safehouse/junie-local.sb "
-            f"(expected {POLICY_MODE:04o}, got {actual_mode:04o})",
-        )
-
-    return (
-        True,
-        f"[OK] ~/.config/safehouse/junie-local.sb (sha256 {expected_sha[:12]}, "
-        f"mode {POLICY_MODE:04o}, {len(policy_files)} policy file(s))",
+    return check_rendered_file(
+        target,
+        rendered,
+        mode=POLICY_MODE,
+        label="~/.config/safehouse/junie-local.sb",
+        ok_suffix=f"{len(policy_files)} policy file(s)",
     )

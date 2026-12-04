@@ -7,13 +7,11 @@ config fails fast with clear fixes.
 
 from __future__ import annotations
 
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
 from _bash_profile import check_bash_profile, parse_dotenv
-from _compose_health import check_compose_stack
+from _compose_health import check_compose_stack, check_docker_daemon
 
 
 REQUIRED_ENV_KEYS = (
@@ -34,7 +32,11 @@ def check_env_file(env_path: Path) -> bool:
         print(f"[FAIL] missing {env_path} (run bin/install to seed from .env.example)")
         return False
 
-    env_values = parse_dotenv(env_path)
+    try:
+        env_values = parse_dotenv(env_path)
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"[FAIL] cannot read {env_path}: {exc}")
+        return False
     ok = True
     for key in REQUIRED_ENV_KEYS:
         val = env_values.get(key, "").strip()
@@ -65,19 +67,10 @@ def main() -> int:
     if not profile_ok:
         ok = False
 
-    if shutil.which("docker") is None:
-        print("[FAIL] docker CLI is not installed or not on PATH")
-        return 1
-
-    daemon_check = subprocess.run(
-        ["docker", "info"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    if daemon_check.returncode != 0:
-        msg = daemon_check.stderr.strip() or "Docker daemon is not reachable"
-        print(f"[FAIL] docker daemon unavailable: {msg}")
+    daemon_ok, daemon_msg = check_docker_daemon()
+    if not daemon_ok:
+        assert daemon_msg is not None
+        print(daemon_msg)
         return 1
 
     stack_ok, stack_msgs = check_compose_stack(target_dir, compose_file)

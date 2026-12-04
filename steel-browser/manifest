@@ -1,4 +1,5 @@
 # <mode> <source> <target> [sync|seed|sync-or-seed]
+depends mise
 0644 docker-compose.yml                                           ~/steel-browser/docker-compose.yml
 0644 mise-env.toml                                                ~/.config/mise/conf.d/steel-browser.toml
 0644 skills/steel-browser/SKILL.md                                ~/.junie/skills/steel-browser/SKILL.md

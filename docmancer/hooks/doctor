@@ -9,72 +9,103 @@ Playwright's Chromium binary.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 
+_BIN_DIR = str(Path(__file__).resolve().parents[2] / "bin")
+if _BIN_DIR not in sys.path:
+    sys.path.insert(0, _BIN_DIR)
+
 from _docmancer import (
+    DEFAULT_PROBE_TIMEOUT,
     probe_module,
     probe_playwright_chromium,
     resolve_docmancer_interpreter,
 )
+from _lib import find_mise_bin
 
 
 def main() -> int:
-    """Check `~/bin/mise`, Mise env vars, and `docmancer` extras."""
+    """Check `mise`, Mise env vars, and `docmancer` extras."""
     home = Path.home()
-    mise_bin = home / "bin" / "mise"
+    mise_bin = find_mise_bin(home)
 
-    if not (mise_bin.is_file() and os.access(mise_bin, os.X_OK)):
-        print("[FAIL] ~/bin/mise is not installed or not executable (run bin/install mise)")
+    if mise_bin is None:
+        print("[FAIL] mise not found at ~/bin/mise or on PATH (run bin/install mise)")
         return 1
 
     ok = True
 
-    env_res = subprocess.run(
-        [str(mise_bin), "env", "--json"],
-        cwd=str(home),
-        capture_output=True,
-        text=True,
-    )
-    if env_res.returncode != 0:
-        err = env_res.stderr.strip() or f"exit {env_res.returncode}"
-        print(f"[FAIL] mise env --json failed: {err}")
+    try:
+        env_res = subprocess.run(
+            [str(mise_bin), "env", "--json"],
+            cwd=str(home),
+            capture_output=True,
+            text=True,
+            timeout=DEFAULT_PROBE_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"[FAIL] mise env --json timed out after {int(DEFAULT_PROBE_TIMEOUT)}s")
+        ok = False
+    except OSError as exc:
+        print(f"[FAIL] could not execute mise env --json: {exc}")
         ok = False
     else:
-        try:
-            mise_env = json.loads(env_res.stdout or "{}")
-        except json.JSONDecodeError as exc:
-            print(f"[FAIL] invalid JSON from mise env --json: {exc}")
-            mise_env = {}
+        if env_res.returncode != 0:
+            err = env_res.stderr.strip() or f"exit {env_res.returncode}"
+            print(f"[FAIL] mise env --json failed: {err}")
             ok = False
-
-        if isinstance(mise_env, dict):
-            missing = [
-                key
-                for key in ("OPENAI_BASE_URL", "OPENAI_API_KEY")
-                if not str(mise_env.get(key, "")).strip()
-            ]
-            if missing:
-                print(
-                    f"[FAIL] Mise environment missing {', '.join(missing)} "
-                    "(expected via ~/.config/mise/conf.d/docmancer.toml)"
-                )
+        else:
+            try:
+                mise_env = json.loads(env_res.stdout or "{}")
+            except json.JSONDecodeError as exc:
+                print(f"[FAIL] invalid JSON from mise env --json: {exc}")
                 ok = False
             else:
-                print(
-                    f"[OK] Mise environment defines OPENAI_BASE_URL={mise_env['OPENAI_BASE_URL']} "
-                    "and OPENAI_API_KEY"
-                )
+                if not isinstance(mise_env, dict):
+                    print("[FAIL] mise env --json returned non-object JSON")
+                    ok = False
+                else:
+                    missing = [
+                        key
+                        for key in ("OPENAI_BASE_URL", "OPENAI_API_KEY")
+                        if not str(mise_env.get(key, "")).strip()
+                    ]
+                    if missing:
+                        print(
+                            f"[FAIL] Mise environment missing {', '.join(missing)} "
+                            "(expected via ~/.config/mise/conf.d/docmancer.toml)"
+                        )
+                        ok = False
+                    else:
+                        print(
+                            f"[OK] Mise environment defines OPENAI_BASE_URL={mise_env['OPENAI_BASE_URL']} "
+                            "and OPENAI_API_KEY"
+                        )
 
-    doc_res = subprocess.run(
-        [str(mise_bin), "exec", "--", "docmancer", "--version"],
-        cwd=str(home),
-        capture_output=True,
-        text=True,
-    )
-    if doc_res.returncode != 0:
+    try:
+        doc_res = subprocess.run(
+            [str(mise_bin), "exec", "--", "docmancer", "--version"],
+            cwd=str(home),
+            capture_output=True,
+            text=True,
+            timeout=DEFAULT_PROBE_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        print(
+            f"[FAIL] mise exec -- docmancer --version timed out after {int(DEFAULT_PROBE_TIMEOUT)}s"
+        )
+        ok = False
+        doc_res = None
+    except OSError as exc:
+        print(f"[FAIL] could not execute mise exec -- docmancer --version: {exc}")
+        ok = False
+        doc_res = None
+
+    if doc_res is None:
+        pass
+    elif doc_res.returncode != 0:
         err = doc_res.stderr.strip() or doc_res.stdout.strip() or f"exit {doc_res.returncode}"
         print(f"[FAIL] mise exec -- docmancer --version failed: {err}")
         ok = False

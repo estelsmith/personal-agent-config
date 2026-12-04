@@ -12,9 +12,12 @@ from _safehouse import check_acp_json, check_local_profile
 
 
 def check_executable(path: Path, label: str) -> bool:
-    """Verify `path` exists and has execute permissions."""
+    """Verify `path` exists as a file and has execute permissions."""
     if not path.exists():
         print(f"[FAIL] missing {label}: {path}")
+        return False
+    if not path.is_file():
+        print(f"[FAIL] {label} is not a regular file: {path}")
         return False
     if not os.access(path, os.X_OK):
         print(f"[FAIL] {label} is not executable: {path}")
@@ -55,16 +58,18 @@ def main() -> int:
     if acp_json.is_file():
         try:
             data = json.loads(acp_json.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
             print(f"[FAIL] invalid JSON in {acp_json}: {exc}")
             ok = False
         else:
-            cmd = (
-                data.get("agent_servers", {})
-                .get("junie-safehouse", {})
-                .get("command")
+            agent_servers = data.get("agent_servers") if isinstance(data, dict) else None
+            server_cfg = (
+                agent_servers.get("junie-safehouse")
+                if isinstance(agent_servers, dict)
+                else None
             )
-            if not cmd:
+            cmd = server_cfg.get("command") if isinstance(server_cfg, dict) else None
+            if not isinstance(cmd, str) or not cmd.strip():
                 print(
                     f"[FAIL] {acp_json} missing agent_servers.junie-safehouse.command"
                 )

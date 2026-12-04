@@ -6,13 +6,16 @@ shims so tests never touch live dotfiles or containers.
 
 from __future__ import annotations
 
+import hashlib
 import http.server
+import importlib.util
 import json
 import os
 import pty
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -209,7 +212,7 @@ sys.exit(0)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(
             res.stdout.splitlines(),
-            ["docmancer", "junie", "litellm-proxy", "mise", "safehouse", "steel-browser"],
+            ["junie", "litellm-proxy", "mise", "docmancer", "safehouse", "steel-browser"],
         )
 
         bad = self._run(BIN_DOCTOR, ["does-not-exist"])
@@ -247,6 +250,7 @@ sys.exit(0)
 
         bash_profile = self.home / ".bash_profile"
         self.assertTrue(bash_profile.is_file())
+        self.assertEqual(stat.S_IMODE(bash_profile.stat().st_mode), 0o600)
         self.assertEqual(
             bash_profile.read_text(encoding="utf-8"),
             'export LITELLM_MASTER_KEY=sk-local-change-me\nexport JUNIE_LITELLM_SESSION_ID=""\n',
@@ -1251,6 +1255,12 @@ sys.exit(0)
         """Verify `mise` downloads `~/bin/mise`, hooks `~/.bash_profile`, and installs tools."""
         mise_log = self.tmp / "mise.log"
         fake_binary_bytes = self._fake_mise_script(mise_log).encode("utf-8")
+        fake_sha = hashlib.sha256(fake_binary_bytes).hexdigest()
+        shasums_bytes = "".join(
+            f"{fake_sha}  ./mise-v2026.11.14-{os_name}-{arch}\n"
+            for os_name in ("macos", "linux")
+            for arch in ("arm64", "x64")
+        ).encode("utf-8")
 
         class _MiseReleaseHandler(http.server.BaseHTTPRequestHandler):
             def do_HEAD(self):
@@ -1275,6 +1285,12 @@ sys.exit(0)
                 if self.path == "/releases/tag/v2026.11.14":
                     self.send_response(200)
                     self.end_headers()
+                    return
+                if self.path == "/releases/download/v2026.11.14/SHASUMS256.txt":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(shasums_bytes)))
+                    self.end_headers()
+                    self.wfile.write(shasums_bytes)
                     return
                 if self.path.startswith("/releases/download/v2026.11.14/mise-v2026.11.14-"):
                     self.send_response(200)
@@ -1925,6 +1941,301 @@ sys.exit(0)
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_symlink_parity_and_special_targets_for_seed_and_sync(self) -> None:
+        """Verify seed/sync broken-symlink, live-symlink, and symlink-to-dir parity."""
+        repo = self._make_isolated_repo(repo_env_content=None)
+        demo = repo / "demo"
+        demo.mkdir()
+        (demo / "sync.txt").write_text("sync-body\n", encoding="utf-8")
+        (demo / "seed.txt").write_text("seed-body\n", encoding="utf-8")
+        (demo / "manifest").write_text(
+            "0644 sync.txt ~/.demo/sync.txt sync\n"
+            "0600 seed.txt ~/.demo/seed.txt seed\n",
+            encoding="utf-8",
+        )
+        bin_install = repo / "bin" / "install"
+        bin_doctor = repo / "bin" / "doctor"
+
+        demo_dir = self.home / ".demo"
+        demo_dir.mkdir(parents=True)
+        sync_target = demo_dir / "sync.txt"
+        seed_target = demo_dir / "seed.txt"
+
+        # 1. Broken symlink on a seed target fails doctor and is repaired by install.
+        seed_target.symlink_to(self.tmp / "nonexistent-seed")
+        sync_target.write_text("sync-body\n", encoding="utf-8")
+        sync_target.chmod(0o644)
+
+        doc_broken = self._run(bin_doctor, ["demo"])
+        self.assertEqual(doc_broken.returncode, 1)
+        self.assertIn("broken symlink: ~/.demo/seed.txt", doc_broken.stdout)
+
+        inst_repair = self._run(bin_install, ["demo"])
+        self.assertEqual(inst_repair.returncode, 0, inst_repair.stdout + inst_repair.stderr)
+        self.assertIn("broken symlink replaced", inst_repair.stdout)
+        self.assertFalse(seed_target.is_symlink())
+        self.assertEqual(seed_target.read_text(encoding="utf-8"), "seed-body\n")
+        self.assertEqual(stat.S_IMODE(seed_target.stat().st_mode), 0o600)
+
+        # 2. Live symlink on a sync target fails doctor even when content & mode match.
+        real_copy = self.tmp / "real-sync.txt"
+        real_copy.write_text("sync-body\n", encoding="utf-8")
+        real_copy.chmod(0o644)
+        sync_target.unlink()
+        sync_target.symlink_to(real_copy)
+
+        doc_symlink = self._run(bin_doctor, ["demo"])
+        self.assertEqual(doc_symlink.returncode, 1)
+        self.assertIn("symlink (expected regular file): ~/.demo/sync.txt", doc_symlink.stdout)
+
+        # 3. Symlink to a directory on a sync target is replaced cleanly by install.
+        some_dir = self.tmp / "target-dir"
+        some_dir.mkdir()
+        sync_target.unlink()
+        sync_target.symlink_to(some_dir)
+
+        inst_dir_symlink = self._run(bin_install, ["demo"])
+        self.assertEqual(
+            inst_dir_symlink.returncode, 0, inst_dir_symlink.stdout + inst_dir_symlink.stderr
+        )
+        self.assertIn("symlink replaced", inst_dir_symlink.stdout)
+        self.assertTrue(sync_target.is_file() and not sync_target.is_symlink())
+        self.assertTrue(some_dir.is_dir())
+
+        doc_ok = self._run(bin_doctor, ["demo"])
+        self.assertEqual(doc_ok.returncode, 0, doc_ok.stdout + doc_ok.stderr)
+
+    def test_manifest_depends_ordering_cycles_and_duplicate_targets(self) -> None:
+        """Verify topological ordering, dependency error checks, and duplicate target rejection."""
+        repo = self._make_isolated_repo(repo_env_content=None)
+        shutil.rmtree(repo / "litellm-proxy")
+        shutil.rmtree(repo / "safehouse")
+
+        bin_install = repo / "bin" / "install"
+        bin_doctor = repo / "bin" / "doctor"
+
+        for name in ("alpha", "zeta"):
+            d = repo / name
+            d.mkdir()
+            (d / "file.txt").write_text(f"{name}\n", encoding="utf-8")
+
+        (repo / "alpha" / "manifest").write_text(
+            "depends zeta\n0644 file.txt ~/.order/alpha.txt\n", encoding="utf-8"
+        )
+        (repo / "zeta" / "manifest").write_text(
+            "0644 file.txt ~/.order/zeta.txt\n", encoding="utf-8"
+        )
+
+        listed = self._run(bin_install, ["--list"])
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual(listed.stdout.splitlines(), ["zeta", "alpha"])
+
+        # Duplicate targets across systems fail with exit 2.
+        (repo / "alpha" / "manifest").write_text(
+            "depends zeta\n0644 file.txt ~/.order/shared.txt\n", encoding="utf-8"
+        )
+        (repo / "zeta" / "manifest").write_text(
+            "0644 file.txt ~/.order/shared.txt\n", encoding="utf-8"
+        )
+        dup_res = self._run(bin_doctor, [])
+        self.assertEqual(dup_res.returncode, 2)
+        self.assertIn("Duplicate manifest target", dup_res.stderr)
+
+        # Cyclic dependencies fail with exit 2.
+        (repo / "alpha" / "manifest").write_text(
+            "depends zeta\n0644 file.txt ~/.order/alpha.txt\n", encoding="utf-8"
+        )
+        (repo / "zeta" / "manifest").write_text(
+            "depends alpha\n0644 file.txt ~/.order/zeta.txt\n", encoding="utf-8"
+        )
+        cyc_res = self._run(bin_install, ["--list"])
+        self.assertEqual(cyc_res.returncode, 2)
+        self.assertIn("Cyclic system dependencies", cyc_res.stderr)
+
+    def test_mise_shasum_mismatch_symlink_profile_and_malformed_toml(self) -> None:
+        """Verify Mise download SHA-256 verification, symlink preservation, and TOML error handling."""
+        spec = importlib.util.spec_from_file_location(
+            "mise_hooks_mod", REPO_ROOT / "mise" / "hooks" / "_mise.py"
+        )
+        assert spec and spec.loader
+        mise_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mise_mod)
+
+        # 1. Symlinked ~/.bash_profile is updated through its referent, preserving the symlink,
+        #    and inline comments mentioning `direnv hook bash` do not shift insertion order.
+        dotfile_real = self.tmp / "dotfiles_bash_profile"
+        dotfile_real.write_text(
+            'export FOO=1  # note about direnv hook bash\n'
+            'eval "$(direnv hook bash)"\n',
+            encoding="utf-8",
+        )
+        dotfile_real.chmod(0o600)
+        profile_link = self.home / ".bash_profile"
+        profile_link.symlink_to(dotfile_real)
+
+        status, _ = mise_mod.sync_bash_profile(profile_link)
+        self.assertEqual(status, "added")
+        self.assertTrue(profile_link.is_symlink())
+        self.assertEqual(profile_link.resolve(), dotfile_real.resolve())
+        lines = dotfile_real.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0], 'export FOO=1  # note about direnv hook bash')
+        self.assertEqual(lines[1], mise_mod.MISE_ACTIVATE_LINE)
+        self.assertEqual(lines[2], 'eval "$(direnv hook bash)"')
+
+        # 2. Tampered binary is rejected before execution when SHASUMS256.txt mismatches.
+        tampered_bytes = b"#!/bin/sh\necho PWNED\n"
+        wrong_sha = "0" * 64
+        shasums = "".join(
+            f"{wrong_sha}  ./mise-v9.9.9-{os_name}-{arch}\n"
+            for os_name in ("macos", "linux")
+            for arch in ("arm64", "x64")
+        ).encode("utf-8")
+
+        class _TamperedHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.endswith("/SHASUMS256.txt"):
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(shasums)))
+                    self.end_headers()
+                    self.wfile.write(shasums)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(tampered_bytes)))
+                self.end_headers()
+                self.wfile.write(tampered_bytes)
+
+            def log_message(self, format, *args):
+                return
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), _TamperedHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            old_env = {
+                k: os.environ.get(k)
+                for k in ("MISE_RELEASE_TAG", "MISE_RELEASES_DOWNLOAD_BASE", "MISE_DOWNLOAD_URL")
+            }
+            os.environ["MISE_RELEASE_TAG"] = "v9.9.9"
+            os.environ["MISE_RELEASES_DOWNLOAD_BASE"] = base_url
+            os.environ.pop("MISE_DOWNLOAD_URL", None)
+            try:
+                target_bin = self.home / "bin" / "mise"
+                st, msg = mise_mod.ensure_mise_binary(target_bin)
+                self.assertEqual(st, "error")
+                self.assertIn("SHA-256 mismatch", msg)
+                self.assertFalse(target_bin.exists())
+            finally:
+                for k, v in old_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        # 3. Malformed ~/.config/mise/config.toml returns [FAIL] instead of raising TOMLDecodeError.
+        bad_toml = self.tmp / "bad_config.toml"
+        bad_toml.write_text("[tools\npython = 3.12\n", encoding="utf-8")
+        ok, msgs = mise_mod.check_global_tools(
+            self.home / "bin" / "mise",
+            bad_toml,
+            {"python": mise_mod.ToolSpec(version="3.15")},
+            self.home,
+        )
+        self.assertFalse(ok)
+        self.assertTrue(any("invalid" in m for m in msgs))
+
+        # 4. Fallback TOML comment stripping handles inline comments on headers and values.
+        self.assertEqual(
+            mise_mod._strip_toml_comment('python = "3.15" # main runtime'),
+            'python = "3.15"',
+        )
+        self.assertEqual(
+            mise_mod._strip_toml_comment('key = "has # hash" # trailing'),
+            'key = "has # hash"',
+        )
+
+    def test_dotenv_inline_comments_shebang_env_flags_and_compose_multi_containers(self) -> None:
+        """Verify dotenv comment parsing, `env -S` shebangs, and multi-container Compose grouping."""
+        # 1. parse_dotenv strips unquoted inline comments while keeping '#' inside quotes.
+        bp_spec = importlib.util.spec_from_file_location(
+            "litellm_bp_mod", REPO_ROOT / "litellm-proxy" / "hooks" / "_bash_profile.py"
+        )
+        assert bp_spec and bp_spec.loader
+        bp_mod = importlib.util.module_from_spec(bp_spec)
+        bp_spec.loader.exec_module(bp_mod)
+
+        dotenv = self.tmp / ".env"
+        dotenv.write_text(
+            'LITELLM_MASTER_KEY=sk-123 # local comment\n'
+            'QUOTED="abc # keep" # trailing\n'
+            'EMPTY=# comment only\n',
+            encoding="utf-8",
+        )
+        parsed = bp_mod.parse_dotenv(dotenv)
+        self.assertEqual(parsed["LITELLM_MASTER_KEY"], "sk-123")
+        self.assertEqual(parsed["QUOTED"], "abc # keep")
+        self.assertEqual(parsed["EMPTY"], "")
+
+        # 2. read_shebang_interpreter handles `env -S`, `env VAR=1`, and malformed quotes safely.
+        dm_spec = importlib.util.spec_from_file_location(
+            "docmancer_mod", REPO_ROOT / "docmancer" / "hooks" / "_docmancer.py"
+        )
+        assert dm_spec and dm_spec.loader
+        dm_mod = importlib.util.module_from_spec(dm_spec)
+        dm_spec.loader.exec_module(dm_mod)
+
+        env_s_script = self.tmp / "env_s.py"
+        env_s_script.write_text("#!/usr/bin/env -S FOO=1 python3\n", encoding="utf-8")
+        self.assertEqual(dm_mod.read_shebang_interpreter(env_s_script), "python3")
+
+        bad_shebang = self.tmp / "bad_shebang.py"
+        bad_shebang.write_text('#!/usr/bin/env "unterminated\n', encoding="utf-8")
+        self.assertIsNone(dm_mod.read_shebang_interpreter(bad_shebang))
+
+        # 3. _compose.py prefers running containers over exited one-off containers.
+        bin_dir = str(REPO_ROOT / "bin")
+        if bin_dir not in sys.path:
+            sys.path.insert(0, bin_dir)
+        import _compose  # noqa: PLC0415
+
+        selected = _compose._select_service_container(
+            [
+                {"Service": "litellm", "State": "running", "Health": "healthy"},
+                {"Service": "litellm", "State": "exited", "Health": ""},
+            ]
+        )
+        self.assertEqual(selected["State"], "running")
+
+        unhealthy = _compose._select_service_container(
+            [
+                {"Service": "litellm", "State": "running", "Health": "healthy"},
+                {"Service": "litellm", "State": "running", "Health": "unhealthy"},
+            ]
+        )
+        self.assertEqual(unhealthy["Health"], "unhealthy")
+
+    def test_force_flag_reaches_hooks_and_malformed_acp_json_does_not_crash(self) -> None:
+        """Verify `--force` exports `FORCE=1` to hooks and non-object `acp.json` fails cleanly."""
+        # `--force` triggers `(forced)` update in junie's post-install hook.
+        inst1 = self._run(BIN_INSTALL, ["junie"])
+        self.assertEqual(inst1.returncode, 0, inst1.stdout + inst1.stderr)
+        inst_force = self._run(BIN_INSTALL, ["--force", "junie"])
+        self.assertEqual(inst_force.returncode, 0, inst_force.stdout + inst_force.stderr)
+        self.assertIn("[UPDATED] ~/.junie/AGENTS.md (forced", inst_force.stdout)
+        self.assertIn("[UPDATED] ~/.junie/config.json (forced)", inst_force.stdout)
+
+        # Non-object JSON in ~/.jetbrains/acp.json fails cleanly without AttributeError.
+        acp_path = self.home / ".jetbrains" / "acp.json"
+        acp_path.parent.mkdir(parents=True, exist_ok=True)
+        acp_path.write_text("[]\n", encoding="utf-8")
+        doc = self._run(BIN_DOCTOR, ["safehouse"])
+        self.assertEqual(doc.returncode, 1)
+        self.assertNotIn("Traceback", doc.stdout + doc.stderr)
+        self.assertIn("missing agent_servers.junie-safehouse.command", doc.stdout)
 
 
 if __name__ == "__main__":

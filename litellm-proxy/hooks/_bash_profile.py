@@ -14,8 +14,13 @@ import re
 import shlex
 import stat
 import sys
-import tempfile
 from pathlib import Path
+
+_BIN_DIR = str(Path(__file__).resolve().parents[2] / "bin")
+if _BIN_DIR not in sys.path:
+    sys.path.insert(0, _BIN_DIR)
+
+from _lib import atomic_write_text
 
 
 def _export_line_re(var_name: str) -> re.Pattern[str]:
@@ -33,7 +38,7 @@ def _format_export_line(var_name: str, value: str) -> str:
 
 
 def parse_dotenv(path: Path) -> dict[str, str]:
-    """Parse `key=value` pairs from a dotenv file (handling optional `export` and quotes)."""
+    """Parse `key=value` pairs from a dotenv file (handling optional `export`, quotes, and comments)."""
     values: dict[str, str] = {}
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
@@ -44,8 +49,17 @@ def parse_dotenv(path: Path) -> dict[str, str]:
         if key.startswith("export "):
             key = key[len("export ") :].strip()
         val = val.strip()
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-            val = val[1:-1]
+        if not val or val.startswith("#"):
+            val = ""
+        elif val[0] in ("'", '"'):
+            quote = val[0]
+            end_idx = val.find(quote, 1)
+            if end_idx != -1:
+                val = val[1:end_idx]
+            else:
+                val = val[1:]
+        else:
+            val = re.split(r"\s+#", val, maxsplit=1)[0].strip()
         values[key] = val
     return values
 
@@ -66,27 +80,14 @@ def _extract_exported_value(rhs: str | None) -> str | None:
     return tokens[0]
 
 
-def _atomic_write_text(path: Path, content: str, mode: int) -> None:
-    """Write `content` atomically beside `path` and preserve the target mode."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-        os.chmod(tmp_path, mode)
-        os.replace(tmp_path, path)
-    except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise
-
-
 def _read_master_key(env_path: Path) -> tuple[str | None, str | None]:
     """Read `LITELLM_MASTER_KEY` from `env_path`, returning `(value, error_message)`."""
     if not env_path.is_file():
         return None, f"missing {env_path}"
-    env_values = parse_dotenv(env_path)
+    try:
+        env_values = parse_dotenv(env_path)
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"cannot read {env_path}: {exc}"
     master_key = env_values.get("LITELLM_MASTER_KEY", "").strip()
     if not master_key:
         return None, f"{env_path} is missing non-empty LITELLM_MASTER_KEY"
@@ -129,7 +130,10 @@ def check_bash_profile(env_path: Path, profile_path: Path) -> tuple[bool, str]:
             "[FAIL] ~/.bash_profile does not exist (missing export LITELLM_MASTER_KEY, export JUNIE_LITELLM_SESSION_ID; run bin/install to add them)",
         )
 
-    lines = profile_path.read_text(encoding="utf-8").splitlines()
+    try:
+        lines = profile_path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        return False, f"[FAIL] cannot read ~/.bash_profile: {exc}"
     all_ok = True
     messages: list[str] = []
 
@@ -191,7 +195,10 @@ def sync_bash_profile(env_path: Path, profile_path: Path) -> tuple[bool, str]:
 
     if not profile_path.exists():
         desired_lines = [_format_export_line(k, v) for k, v, _ in exports]
-        _atomic_write_text(profile_path, "\n".join(desired_lines) + "\n", 0o644)
+        try:
+            atomic_write_text(profile_path, "\n".join(desired_lines) + "\n", 0o600)
+        except OSError as exc:
+            return False, f"[FAIL] cannot write ~/.bash_profile: {exc}"
         messages = [
             f"[ADDED] ~/.bash_profile: added export {k} ({desc})"
             for k, _v, desc in exports
@@ -199,8 +206,11 @@ def sync_bash_profile(env_path: Path, profile_path: Path) -> tuple[bool, str]:
         return True, "\n".join(messages)
 
     write_target = profile_path.resolve() if profile_path.is_symlink() else profile_path
-    existing_mode = stat.S_IMODE(write_target.stat().st_mode)
-    raw_text = write_target.read_text(encoding="utf-8")
+    try:
+        existing_mode = stat.S_IMODE(write_target.stat().st_mode)
+        raw_text = write_target.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return False, f"[FAIL] cannot read ~/.bash_profile: {exc}"
     lines = raw_text.splitlines()
 
     changed = False
@@ -253,7 +263,10 @@ def sync_bash_profile(env_path: Path, profile_path: Path) -> tuple[bool, str]:
         )
 
     if changed:
-        _atomic_write_text(write_target, "\n".join(lines) + "\n", existing_mode)
+        try:
+            atomic_write_text(write_target, "\n".join(lines) + "\n", existing_mode)
+        except OSError as exc:
+            return False, f"[FAIL] cannot write ~/.bash_profile: {exc}"
 
     return True, "\n".join(messages)
 

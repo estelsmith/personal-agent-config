@@ -15,11 +15,18 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+
+_BIN_DIR = str(Path(__file__).resolve().parents[2] / "bin")
+if _BIN_DIR not in sys.path:
+    sys.path.insert(0, _BIN_DIR)
+
+from _lib import atomic_write_text, sha256_file
 
 try:
     import tomllib
@@ -32,6 +39,9 @@ MISE_RELEASES_DOWNLOAD_BASE = "https://github.com/jdx/mise/releases/download"
 MISE_ACTIVATE_LINE = 'eval "$(mise activate bash)"'
 _MISE_ACTIVATE_RE = re.compile(r"\bmise\s+activate\s+bash\b")
 _DIRENV_HOOK_RE = re.compile(r"\bdirenv\s+hook\s+bash\b")
+DEFAULT_PROBE_TIMEOUT = 30.0
+DEFAULT_DOWNLOAD_TIMEOUT = 75.0
+DEFAULT_INSTALL_TIMEOUT = 600.0
 
 
 @dataclass(frozen=True)
@@ -74,13 +84,40 @@ def _normalize_tool_spec(raw: object) -> ToolSpec:
     return ToolSpec(version=str(raw).strip())
 
 
+def _strip_toml_comment(line: str) -> str:
+    """Strip an unquoted `# ...` comment from a single TOML line."""
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if in_double:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+        elif in_single:
+            if ch == "'":
+                in_single = False
+        else:
+            if ch == '"':
+                in_double = True
+            elif ch == "'":
+                in_single = True
+            elif ch == "#":
+                return line[:idx].rstrip()
+    return line
+
+
 def _parse_fallback_toml_value(raw_val: str) -> object:
     """Parse a single TOML value when `tomllib` isn't available.
 
     Handles plain strings and simple one-line inline tables like
     `{ version = "...", extras = ["a", "b"] }` used by `mise/tools.toml`.
     """
-    val = raw_val.strip()
+    val = _strip_toml_comment(raw_val).strip()
     if val.startswith("{") and val.endswith("}"):
         inner = val[1:-1].strip()
         table: dict[str, object] = {}
@@ -133,8 +170,8 @@ def parse_toml_tools(toml_path: Path) -> dict[str, ToolSpec]:
     tools_out: dict[str, ToolSpec] = {}
     in_tools = False
     for line in raw.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+        stripped = _strip_toml_comment(line).strip()
+        if not stripped:
             continue
         if stripped.startswith("[") and stripped.endswith("]"):
             in_tools = stripped[1:-1].strip() == "tools"
@@ -156,22 +193,6 @@ def load_desired_tools(system_dir: Path) -> dict[str, ToolSpec]:
     if not tools:
         raise ValueError(f"no tools defined in {tools_file}")
     return tools
-
-
-def _atomic_write_text(path: Path, content: str, mode: int) -> None:
-    """Write `content` atomically beside `path` with the requested mode."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-        os.chmod(tmp_path, mode)
-        os.replace(tmp_path, path)
-    except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise
 
 
 def _has_active_mise_activate(content: str) -> bool:
@@ -199,7 +220,10 @@ def check_bash_profile(bash_profile: Path) -> tuple[bool, str]:
             f'[FAIL] ~/.bash_profile does not exist (expected `{MISE_ACTIVATE_LINE}`)',
         )
 
-    content = bash_profile.read_text(encoding="utf-8")
+    try:
+        content = bash_profile.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return False, f"[FAIL] cannot read ~/.bash_profile: {exc}"
     if _has_active_mise_activate(content):
         return True, f"[OK] ~/.bash_profile includes `{MISE_ACTIVATE_LINE}`"
     return (
@@ -212,8 +236,8 @@ def sync_bash_profile(bash_profile: Path) -> tuple[str, str]:
     """Add `eval \"$(mise activate bash)\"` to `~/.bash_profile` if it's missing.
 
     Inserts Mise activation ahead of `direnv hook bash` when present so direnv
-    sees Mise-managed runtimes on startup. Returns `(status, message)` where
-    status is `'ok'`, `'added'`, or `'error'`.
+    sees Mise-managed runtimes on startup. Preserves symlink targets in-place.
+    Returns `(status, message)` where status is `'ok'`, `'added'`, or `'error'`.
     """
     if bash_profile.is_symlink() and not bash_profile.exists():
         return "error", f"[FAIL] ~/.bash_profile is a broken symlink -> {os.readlink(bash_profile)}"
@@ -221,11 +245,18 @@ def sync_bash_profile(bash_profile: Path) -> tuple[str, str]:
         return "error", "[FAIL] ~/.bash_profile is a directory"
 
     if not bash_profile.exists():
-        _atomic_write_text(bash_profile, f"{MISE_ACTIVATE_LINE}\n", 0o644)
+        try:
+            atomic_write_text(bash_profile, f"{MISE_ACTIVATE_LINE}\n", 0o644)
+        except OSError as exc:
+            return "error", f"[FAIL] cannot write ~/.bash_profile: {exc}"
         return "added", f"[ADDED] ~/.bash_profile: created with `{MISE_ACTIVATE_LINE}`"
 
-    mode = stat.S_IMODE(bash_profile.stat().st_mode)
-    content = bash_profile.read_text(encoding="utf-8")
+    write_target = bash_profile.resolve() if bash_profile.is_symlink() else bash_profile
+    try:
+        mode = stat.S_IMODE(write_target.stat().st_mode)
+        content = write_target.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return "error", f"[FAIL] cannot read ~/.bash_profile: {exc}"
     if _has_active_mise_activate(content):
         return "ok", f"[OK] ~/.bash_profile already includes `{MISE_ACTIVATE_LINE}`"
 
@@ -235,7 +266,8 @@ def sync_bash_profile(bash_profile: Path) -> tuple[str, str]:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if _DIRENV_HOOK_RE.search(stripped):
+        code_part = stripped.split("#", 1)[0]
+        if _DIRENV_HOOK_RE.search(code_part):
             insert_idx = idx
             break
 
@@ -246,7 +278,10 @@ def sync_bash_profile(bash_profile: Path) -> tuple[str, str]:
         sep = "" if (not content or content.endswith("\n")) else "\n"
         updated = f"{content}{sep}{MISE_ACTIVATE_LINE}\n"
 
-    _atomic_write_text(bash_profile, updated, mode)
+    try:
+        atomic_write_text(write_target, updated, mode)
+    except OSError as exc:
+        return "error", f"[FAIL] cannot write ~/.bash_profile: {exc}"
     return "added", f"[ADDED] ~/.bash_profile: added `{MISE_ACTIVATE_LINE}`"
 
 
@@ -281,16 +316,32 @@ def _resolve_latest_tag() -> str:
 
     latest_url = os.environ.get("MISE_RELEASES_LATEST_URL", MISE_RELEASES_LATEST_URL).strip()
     if shutil.which("curl"):
-        res = subprocess.run(
-            ["curl", "-fsSLI", "-o", "/dev/null", "-w", "%{url_effective}", latest_url],
-            capture_output=True,
-            text=True,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            effective = res.stdout.strip().rstrip("/")
-            tag = effective.rsplit("/", 1)[-1]
-            if tag and tag != "latest":
-                return tag
+        try:
+            res = subprocess.run(
+                [
+                    "curl",
+                    "-fsSLI",
+                    "--connect-timeout",
+                    "15",
+                    "--max-time",
+                    "30",
+                    "-o",
+                    "/dev/null",
+                    "-w",
+                    "%{url_effective}",
+                    latest_url,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=35,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                effective = res.stdout.strip().rstrip("/")
+                tag = effective.rsplit("/", 1)[-1]
+                if tag and tag != "latest":
+                    return tag
+        except (subprocess.TimeoutExpired, OSError):
+            pass
 
     req = urllib.request.Request(latest_url, method="HEAD")
     with urllib.request.urlopen(req, timeout=30) as resp:
@@ -304,11 +355,29 @@ def _resolve_latest_tag() -> str:
 def _download_file(url: str, dst: Path) -> None:
     """Download `url` to `dst`, preferring `curl` before falling back to `urllib`."""
     if shutil.which("curl"):
-        res = subprocess.run(
-            ["curl", "-fsSL", "-o", str(dst), url],
-            capture_output=True,
-            text=True,
-        )
+        try:
+            res = subprocess.run(
+                [
+                    "curl",
+                    "-fsSL",
+                    "--connect-timeout",
+                    "15",
+                    "--max-time",
+                    "60",
+                    "-o",
+                    str(dst),
+                    url,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=DEFAULT_DOWNLOAD_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"Timed out downloading {url} after {int(DEFAULT_DOWNLOAD_TIMEOUT)}s"
+            ) from exc
+        except OSError as exc:
+            raise RuntimeError(f"Could not execute curl to download {url}: {exc}") from exc
         if res.returncode == 0:
             return
         err = res.stderr.strip() or f"curl exited {res.returncode}"
@@ -317,8 +386,65 @@ def _download_file(url: str, dst: Path) -> None:
     try:
         with urllib.request.urlopen(url, timeout=60) as resp, dst.open("wb") as out_fh:
             shutil.copyfileobj(resp, out_fh)
-    except urllib.error.URLError as exc:
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise RuntimeError(f"Failed to download {url}: {exc}") from exc
+
+
+def _parse_shasums(text: str) -> dict[str, str]:
+    """Parse GNU `SHASUMS256.txt` lines into `{basename: lowercase_sha256}`."""
+    mapping: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        digest, raw_name = parts[0].lower(), parts[1].strip()
+        if raw_name.startswith("*"):
+            raw_name = raw_name[1:]
+        name = Path(raw_name).name
+        if (
+            len(digest) == 64
+            and all(ch in "0123456789abcdef" for ch in digest)
+            and name
+        ):
+            mapping[name] = digest
+    return mapping
+
+
+def _verify_download_sha256(
+    downloaded_path: Path,
+    asset_name: str,
+    *,
+    shasums_url: str | None,
+    expected_sha256: str | None = None,
+) -> None:
+    """Verify `downloaded_path` matches the expected SHA-256 digest before executing it."""
+    if expected_sha256:
+        expected = expected_sha256.strip().lower()
+    elif shasums_url:
+        fd, sum_tmp_name = tempfile.mkstemp(prefix=".mise-shasums.")
+        os.close(fd)
+        sum_tmp_path = Path(sum_tmp_name)
+        try:
+            _download_file(shasums_url, sum_tmp_path)
+            sums = _parse_shasums(sum_tmp_path.read_text(encoding="utf-8"))
+        finally:
+            sum_tmp_path.unlink(missing_ok=True)
+        expected = sums.get(asset_name, "")
+        if not expected:
+            raise RuntimeError(
+                f"SHASUMS256.txt from {shasums_url} has no entry for '{asset_name}'"
+            )
+    else:
+        return
+
+    actual = sha256_file(downloaded_path)
+    if actual != expected:
+        raise RuntimeError(
+            f"SHA-256 mismatch for {asset_name}: expected {expected}, got {actual}"
+        )
 
 
 def check_mise_binary(mise_bin: Path) -> tuple[bool, str]:
@@ -332,7 +458,18 @@ def check_mise_binary(mise_bin: Path) -> tuple[bool, str]:
     if not os.access(mise_bin, os.X_OK):
         return False, "[FAIL] ~/bin/mise is not executable"
 
-    res = subprocess.run([str(mise_bin), "--version"], capture_output=True, text=True)
+    try:
+        res = subprocess.run(
+            [str(mise_bin), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=DEFAULT_PROBE_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"[FAIL] ~/bin/mise --version timed out after {int(DEFAULT_PROBE_TIMEOUT)}s"
+    except OSError as exc:
+        return False, f"[FAIL] ~/bin/mise could not be executed: {exc}"
+
     if res.returncode != 0:
         err = res.stderr.strip() or f"exit {res.returncode}"
         return False, f"[FAIL] ~/bin/mise --version failed: {err}"
@@ -341,33 +478,63 @@ def check_mise_binary(mise_bin: Path) -> tuple[bool, str]:
 
 
 def ensure_mise_binary(mise_bin: Path) -> tuple[str, str]:
-    """Download and verify `~/bin/mise` from GitHub releases if it's missing."""
+    """Download, verify SHA-256, and install `~/bin/mise` from GitHub releases if missing."""
     if mise_bin.is_symlink() and not mise_bin.exists():
         return "error", f"[FAIL] ~/bin/mise is a broken symlink -> {os.readlink(mise_bin)}"
     if mise_bin.is_dir():
         return "error", "[FAIL] ~/bin/mise is a directory"
 
     if mise_bin.is_file() and os.access(mise_bin, os.X_OK):
-        res = subprocess.run([str(mise_bin), "--version"], capture_output=True, text=True)
-        if res.returncode == 0:
-            version = res.stdout.strip().splitlines()[0] if res.stdout.strip() else "unknown"
-            return "ok", f"[OK] ~/bin/mise already installed ({version})"
+        try:
+            res = subprocess.run(
+                [str(mise_bin), "--version"],
+                capture_output=True,
+                text=True,
+                timeout=DEFAULT_PROBE_TIMEOUT,
+            )
+            if res.returncode == 0:
+                version = res.stdout.strip().splitlines()[0] if res.stdout.strip() else "unknown"
+                return "ok", f"[OK] ~/bin/mise already installed ({version})"
+        except (subprocess.TimeoutExpired, OSError):
+            pass
 
-    download_url = os.environ.get("MISE_DOWNLOAD_URL", "").strip()
-    if not download_url:
-        os_name, arch_name = detect_platform()
-        tag = _resolve_latest_tag()
-        base = os.environ.get("MISE_RELEASES_DOWNLOAD_BASE", MISE_RELEASES_DOWNLOAD_BASE).rstrip("/")
-        download_url = f"{base}/{tag}/mise-{tag}-{os_name}-{arch_name}"
-
-    mise_bin.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".mise.", dir=str(mise_bin.parent))
-    os.close(fd)
-    tmp_path = Path(tmp_name)
+    tmp_path: Path | None = None
     try:
+        download_url = os.environ.get("MISE_DOWNLOAD_URL", "").strip()
+        shasums_url = os.environ.get("MISE_SHASUMS_URL", "").strip() or None
+        expected_sha256 = os.environ.get("MISE_SHA256", "").strip() or None
+        if not download_url:
+            os_name, arch_name = detect_platform()
+            tag = _resolve_latest_tag()
+            base = os.environ.get(
+                "MISE_RELEASES_DOWNLOAD_BASE", MISE_RELEASES_DOWNLOAD_BASE
+            ).rstrip("/")
+            asset_name = f"mise-{tag}-{os_name}-{arch_name}"
+            download_url = f"{base}/{tag}/{asset_name}"
+            if shasums_url is None and expected_sha256 is None:
+                shasums_url = f"{base}/{tag}/SHASUMS256.txt"
+        else:
+            asset_name = Path(download_url.split("?", 1)[0]).name
+
+        mise_bin.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".mise.", dir=str(mise_bin.parent))
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+
         _download_file(download_url, tmp_path)
+        _verify_download_sha256(
+            tmp_path,
+            asset_name,
+            shasums_url=shasums_url,
+            expected_sha256=expected_sha256,
+        )
         os.chmod(tmp_path, 0o755)
-        verify = subprocess.run([str(tmp_path), "--version"], capture_output=True, text=True)
+        verify = subprocess.run(
+            [str(tmp_path), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=DEFAULT_PROBE_TIMEOUT,
+        )
         if verify.returncode != 0:
             err = verify.stderr.strip() or f"exit {verify.returncode}"
             raise RuntimeError(f"Downloaded binary failed --version check: {err}")
@@ -375,19 +542,30 @@ def ensure_mise_binary(mise_bin: Path) -> tuple[str, str]:
         os.replace(tmp_path, mise_bin)
         return "installed", f"[INSTALLED] ~/bin/mise from {download_url} ({version})"
     except Exception as exc:
-        if tmp_path.exists():
+        if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
         return "error", f"[FAIL] could not install ~/bin/mise: {exc}"
 
 
 def _installed_versions_by_tool(mise_bin: Path, home: Path) -> tuple[bool, dict[str, list[dict]], str]:
     """Query `mise ls --global --json` and return `(ok, data, error_message)`."""
-    res = subprocess.run(
-        [str(mise_bin), "ls", "--global", "--json"],
-        cwd=str(home),
-        capture_output=True,
-        text=True,
-    )
+    try:
+        res = subprocess.run(
+            [str(mise_bin), "ls", "--global", "--json"],
+            cwd=str(home),
+            capture_output=True,
+            text=True,
+            timeout=DEFAULT_PROBE_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            False,
+            {},
+            f"[FAIL] mise ls --global --json timed out after {int(DEFAULT_PROBE_TIMEOUT)}s",
+        )
+    except OSError as exc:
+        return False, {}, f"[FAIL] could not execute mise ls --global --json: {exc}"
+
     if res.returncode != 0:
         err = res.stderr.strip() or f"exit {res.returncode}"
         return False, {}, f"[FAIL] mise ls --global --json failed: {err}"
@@ -398,6 +576,21 @@ def _installed_versions_by_tool(mise_bin: Path, home: Path) -> tuple[bool, dict[
     if not isinstance(parsed, dict):
         return False, {}, "[FAIL] unexpected JSON shape from mise ls --global --json"
     return True, parsed, ""
+
+
+def _is_version_installed(ls_data: dict[str, list[dict]], tool: str, version: str) -> bool:
+    """Return True if `ls_data` shows `tool@version` is already installed."""
+    entries = ls_data.get(tool, [])
+    if not isinstance(entries, list):
+        return False
+    for item in entries:
+        if (
+            isinstance(item, dict)
+            and str(item.get("requested_version", "")) == version
+            and item.get("installed") is True
+        ):
+            return True
+    return False
 
 
 def check_global_tools(
@@ -413,7 +606,11 @@ def check_global_tools(
             f"[FAIL] missing {config_toml} (run bin/install mise to configure global tools)"
         ]
 
-    configured = parse_toml_tools(config_toml)
+    try:
+        configured = parse_toml_tools(config_toml)
+    except (ValueError, OSError, UnicodeDecodeError) as exc:
+        return False, [f"[FAIL] invalid {config_toml}: {exc}"]
+
     config_ok = True
     for tool, expected_spec in desired_tools.items():
         actual_spec = configured.get(tool)
@@ -436,15 +633,7 @@ def check_global_tools(
 
     install_ok = True
     for tool, expected_spec in desired_tools.items():
-        entries = ls_data.get(tool, [])
-        matched = [
-            item
-            for item in entries
-            if isinstance(item, dict)
-            and str(item.get("requested_version", "")) == expected_spec.version
-            and item.get("installed") is True
-        ]
-        if not matched:
+        if not _is_version_installed(ls_data, tool, expected_spec.version):
             messages.append(
                 f"[FAIL] mise global tool '{expected_spec.to_cli_spec(tool)}' is not installed (run bin/install mise)"
             )
@@ -456,18 +645,6 @@ def check_global_tools(
         return True, messages
 
     return False, messages
-
-
-def _is_version_installed(ls_data: dict[str, list[dict]], tool: str, version: str) -> bool:
-    """Return True if `ls_data` shows `tool@version` is already installed."""
-    for item in ls_data.get(tool, []):
-        if (
-            isinstance(item, dict)
-            and str(item.get("requested_version", "")) == version
-            and item.get("installed") is True
-        ):
-            return True
-    return False
 
 
 def sync_global_tools(
@@ -482,7 +659,13 @@ def sync_global_tools(
         summary = ", ".join(spec.to_cli_spec(k) for k, spec in desired_tools.items())
         return True, [f"[OK] Global mise tools already configured and installed: {summary}"]
 
-    configured = parse_toml_tools(config_toml) if config_toml.is_file() else {}
+    configured: dict[str, ToolSpec] = {}
+    if config_toml.is_file():
+        try:
+            configured = parse_toml_tools(config_toml)
+        except (ValueError, OSError, UnicodeDecodeError) as exc:
+            return False, [f"[FAIL] invalid {config_toml}: {exc}"]
+
     ls_ok, ls_data, _ = _installed_versions_by_tool(mise_bin, home)
 
     # `mise use --global` skips reinstalling when the target version is already on disk
@@ -498,23 +681,43 @@ def sync_global_tools(
                 force_reinstall.append(f"{tool}@{expected_spec.version}")
 
     specs = [spec.to_cli_spec(tool) for tool, spec in desired_tools.items()]
-    res = subprocess.run(
-        [str(mise_bin), "use", "--global", *specs],
-        cwd=str(home),
-        capture_output=True,
-        text=True,
-    )
+    try:
+        res = subprocess.run(
+            [str(mise_bin), "use", "--global", *specs],
+            cwd=str(home),
+            capture_output=True,
+            text=True,
+            timeout=DEFAULT_INSTALL_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            False,
+            [f"[FAIL] mise use --global timed out after {int(DEFAULT_INSTALL_TIMEOUT)}s"],
+        )
+    except OSError as exc:
+        return False, [f"[FAIL] could not execute mise use --global: {exc}"]
+
     if res.returncode != 0:
         err = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
         return False, [f"[FAIL] mise use --global failed: {err}"]
 
     if force_reinstall:
-        reinstall_res = subprocess.run(
-            [str(mise_bin), "install", "--force", *force_reinstall],
-            cwd=str(home),
-            capture_output=True,
-            text=True,
-        )
+        try:
+            reinstall_res = subprocess.run(
+                [str(mise_bin), "install", "--force", *force_reinstall],
+                cwd=str(home),
+                capture_output=True,
+                text=True,
+                timeout=DEFAULT_INSTALL_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired:
+            return (
+                False,
+                [f"[FAIL] mise install --force timed out after {int(DEFAULT_INSTALL_TIMEOUT)}s"],
+            )
+        except OSError as exc:
+            return False, [f"[FAIL] could not execute mise install --force: {exc}"]
+
         if reinstall_res.returncode != 0:
             err = (
                 reinstall_res.stderr.strip()

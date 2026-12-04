@@ -26,7 +26,7 @@ compose() {
     docker compose --project-directory "$target_dir" -f "$compose_file" "$@"
 }
 
-if [ "${FILES_CHANGED:-1}" != "0" ]; then
+if [ "${FILES_CHANGED:-1}" != "0" ] || [ "${FORCE:-0}" = "1" ]; then
     echo "Pulling upstream images..."
     compose pull --ignore-buildable
 

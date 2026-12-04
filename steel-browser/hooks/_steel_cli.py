@@ -4,28 +4,17 @@
 from __future__ import annotations
 
 import json
-import os
-import shutil
 import subprocess
+import sys
 from pathlib import Path
 
+_BIN_DIR = str(Path(__file__).resolve().parents[2] / "bin")
+if _BIN_DIR not in sys.path:
+    sys.path.insert(0, _BIN_DIR)
 
-def _is_executable_file(path: Path) -> bool:
-    """Return True when `path` is a regular file (or symlink to one) with `+x`."""
-    return path.is_file() and os.access(path, os.X_OK)
+from _lib import find_mise_bin
 
-
-def find_mise_bin(home: Path) -> Path | None:
-    """Locate `~/bin/mise` or a `mise` binary on PATH."""
-    mise_bin = home / "bin" / "mise"
-    if _is_executable_file(mise_bin):
-        return mise_bin
-    found = shutil.which("mise")
-    if found:
-        candidate = Path(found)
-        if _is_executable_file(candidate):
-            return candidate
-    return None
+DEFAULT_CMD_TIMEOUT = 15.0
 
 
 def check_steel_cli(home: Path) -> tuple[bool, str]:
@@ -34,13 +23,23 @@ def check_steel_cli(home: Path) -> tuple[bool, str]:
     if mise_bin is None:
         return False, "[FAIL] mise not found at ~/bin/mise or on PATH (run bin/install mise)"
 
-    proc = subprocess.run(
-        [str(mise_bin), "exec", "--", "steel", "--version"],
-        cwd=str(home),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    try:
+        proc = subprocess.run(
+            [str(mise_bin), "exec", "--", "steel", "--version"],
+            cwd=str(home),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=DEFAULT_CMD_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            False,
+            f"[FAIL] mise exec -- steel --version timed out after {int(DEFAULT_CMD_TIMEOUT)}s",
+        )
+    except OSError as exc:
+        return False, f"[FAIL] could not execute mise: {exc}"
+
     if proc.returncode != 0:
         detail = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
         return False, f"[FAIL] mise exec -- steel --version failed: {detail} (run bin/install mise)"
@@ -55,13 +54,23 @@ def check_mise_env(home: Path) -> tuple[bool, str]:
     if mise_bin is None:
         return False, "[FAIL] mise not found at ~/bin/mise or on PATH (run bin/install mise)"
 
-    proc = subprocess.run(
-        [str(mise_bin), "env", "--json"],
-        cwd=str(home),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    try:
+        proc = subprocess.run(
+            [str(mise_bin), "env", "--json"],
+            cwd=str(home),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=DEFAULT_CMD_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            False,
+            f"[FAIL] mise env --json timed out after {int(DEFAULT_CMD_TIMEOUT)}s",
+        )
+    except OSError as exc:
+        return False, f"[FAIL] could not execute mise: {exc}"
+
     if proc.returncode != 0:
         detail = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
         return False, f"[FAIL] mise env --json failed: {detail}"
@@ -70,6 +79,9 @@ def check_mise_env(home: Path) -> tuple[bool, str]:
         env_data = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
         return False, f"[FAIL] could not parse mise env --json output: {exc}"
+
+    if not isinstance(env_data, dict):
+        return False, "[FAIL] mise env --json returned non-object JSON"
 
     api_url = str(env_data.get("STEEL_API_URL", "")).strip()
     if not api_url:

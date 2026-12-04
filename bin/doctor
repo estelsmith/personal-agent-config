@@ -13,11 +13,16 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+_BIN_DIR = str(Path(__file__).resolve().parent)
+if _BIN_DIR not in sys.path:
+    sys.path.insert(0, _BIN_DIR)
+
 from _lib import (
     Style,
     discover_systems,
     extract_hook_failures,
     file_mode,
+    find_duplicate_targets,
     find_repo_root,
     format_mode,
     parse_manifest,
@@ -71,6 +76,20 @@ def check_system(repo_root: Path, system, style: Style) -> DoctorReport:
                 report.failures.append(msg)
                 continue
 
+            if entry.target.is_symlink() and not entry.target.exists():
+                msg = f"broken symlink: {entry.raw_target} -> {os.readlink(entry.target)}"
+                print(f"  {style.red('[FAIL]')} {msg}")
+                report.failed += 1
+                report.failures.append(msg)
+                continue
+
+            if entry.kind == "sync" and entry.target.is_symlink():
+                msg = f"symlink (expected regular file): {entry.raw_target}"
+                print(f"  {style.red('[FAIL]')} {msg}")
+                report.failed += 1
+                report.failures.append(msg)
+                continue
+
             if entry.target.is_dir():
                 msg = f"expected file, found directory: {entry.raw_target}"
                 print(f"  {style.red('[FAIL]')} {msg}")
@@ -78,8 +97,8 @@ def check_system(repo_root: Path, system, style: Style) -> DoctorReport:
                 report.failures.append(msg)
                 continue
 
-            if entry.target.is_symlink() and not entry.target.exists():
-                msg = f"broken symlink: {entry.raw_target} -> {os.readlink(entry.target)}"
+            if not entry.target.is_file():
+                msg = f"expected regular file, found special file: {entry.raw_target}"
                 print(f"  {style.red('[FAIL]')} {msg}")
                 report.failed += 1
                 report.failures.append(msg)
@@ -148,7 +167,7 @@ def check_system(repo_root: Path, system, style: Style) -> DoctorReport:
         hook_lines: list[str] = []
         try:
             rc = run_hook(doctor_hook, env, indent="    ", captured_lines=hook_lines)
-        except PermissionError as exc:
+        except OSError as exc:
             msg = str(exc)
             print(f"  {style.red('[FAIL]')} {msg}")
             report.failed += 1
@@ -195,7 +214,12 @@ def main(argv: list[str] | None = None) -> int:
     style = Style()
 
     if args.list:
-        for sys_obj in discover_systems(repo_root):
+        try:
+            discovered = discover_systems(repo_root)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        for sys_obj in discovered:
             print(sys_obj.name)
         return 0
 
@@ -208,6 +232,12 @@ def main(argv: list[str] | None = None) -> int:
     if not systems:
         print("No systems discovered.")
         return 0
+
+    dup_errors = find_duplicate_targets(systems)
+    if dup_errors:
+        for err in dup_errors:
+            print(f"Error: {err}", file=sys.stderr)
+        return 2
 
     reports: list[DoctorReport] = []
     for idx, system in enumerate(systems):
@@ -238,4 +268,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        sys.exit(130)

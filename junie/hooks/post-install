@@ -17,10 +17,14 @@ def main() -> int:
     agents_target = home / ".junie" / "AGENTS.md"
     config_target = home / ".junie" / "config.json"
 
-    agents_ok, agents_msg = sync_agents_md(system_dir, agents_target)
+    force = os.environ.get("FORCE") == "1"
+
+    agents_ok, agents_msg = sync_agents_md(system_dir, agents_target, force=force)
     print(agents_msg)
 
-    config_ok, config_msg = sync_config_json(system_dir, config_target, home=home)
+    config_ok, config_msg = sync_config_json(
+        system_dir, config_target, home=home, force=force
+    )
     print(config_msg)
 
     return 0 if (agents_ok and config_ok) else 1

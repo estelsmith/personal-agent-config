@@ -17,10 +17,16 @@ def main() -> int:
     profile_target = home / ".config" / "safehouse" / "junie-local.sb"
     acp_target = home / ".jetbrains" / "acp.json"
 
-    profile_ok, profile_msg = sync_local_profile(system_dir, profile_target)
+    force = os.environ.get("FORCE") == "1"
+
+    profile_ok, profile_msg = sync_local_profile(
+        system_dir, profile_target, force=force
+    )
     print(profile_msg)
 
-    acp_ok, acp_msg = sync_acp_json(system_dir, acp_target, home=home)
+    acp_ok, acp_msg = sync_acp_json(
+        system_dir, acp_target, home=home, force=force
+    )
     print(acp_msg)
 
     return 0 if (profile_ok and acp_ok) else 1
