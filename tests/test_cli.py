@@ -1528,6 +1528,26 @@ sys.exit(0)
         skill_path = self.home / ".junie" / "skills" / "personal-voice" / "SKILL.md"
         repo_skill_path = REPO_ROOT / "junie" / "skills" / "personal-voice" / "SKILL.md"
         repo_config_path = REPO_ROOT / "junie" / "config.json"
+        manifest_count = 4
+        expected_model_names = [
+            "anthropic-ladder.json",
+            "gemini-ladder.json",
+            "litellm-claude-haiku-5-5-high.json",
+            "litellm-claude-haiku-5-5-low.json",
+            "litellm-claude-haiku-5-5-medium.json",
+            "litellm-claude-opus-5-5-high.json",
+            "litellm-claude-opus-5-5-low.json",
+            "litellm-claude-opus-5-5-medium.json",
+            "litellm-claude-sonnet-5-5-high.json",
+            "litellm-claude-sonnet-5-5-low.json",
+            "litellm-claude-sonnet-5-5-medium.json",
+            "litellm-gemini-4-hydrogen-high.json",
+            "litellm-gemini-4-hydrogen-low.json",
+            "litellm-gemini-4-hydrogen-medium.json",
+            "litellm-gemini-4-neon-high.json",
+            "litellm-gemini-4-neon-low.json",
+            "litellm-gemini-4-neon-medium.json",
+        ]
         rule_files = sorted(
             (REPO_ROOT / "junie" / "rules").glob("*.md"),
             key=lambda p: p.name,
@@ -1550,33 +1570,45 @@ sys.exit(0)
         # Personal voice is an on-demand skill, not compiled into global rules.
         self.assertFalse((REPO_ROOT / "junie" / "rules" / "personal-voice.md").exists())
         self.assertTrue(repo_skill_path.is_file())
+        self.assertFalse((REPO_ROOT / "junie" / "models").exists())
 
-        # Pre-install doctor fails because ~/.junie/AGENTS.md, config.json, and the skill are missing.
+        # Pre-install doctor fails because ~/.junie/AGENTS.md, config.json, models, and skills are missing.
         pre = self._run(BIN_DOCTOR, ["junie"])
         self.assertEqual(pre.returncode, 1)
         self.assertIn("missing: ~/.junie/skills/personal-voice/SKILL.md", pre.stdout)
+        self.assertIn("missing: ~/.junie/models/anthropic-ladder.json", pre.stdout)
+        self.assertIn("missing: ~/.junie/models/gemini-ladder.json", pre.stdout)
         self.assertIn("missing: ~/.junie/AGENTS.md", pre.stdout)
         self.assertIn("missing: ~/.junie/config.json", pre.stdout)
 
-        # Dry run must not create ~/.junie/AGENTS.md, config.json, or ~/.junie/skills/*/SKILL.md.
+        # Dry run must not create ~/.junie/AGENTS.md, config.json, models, or ~/.junie/skills/*/SKILL.md.
         dry = self._run(BIN_INSTALL, ["--dry-run", "junie"])
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
         self.assertFalse(agents_path.exists())
         self.assertFalse(config_path.exists())
         self.assertFalse(skill_path.exists())
-        self.assertIn("installed=4", dry.stdout)
+        self.assertFalse((self.home / ".junie" / "models").exists())
+        self.assertIn(f"installed={manifest_count}", dry.stdout)
         self.assertIn("hook=dry-run", dry.stdout)
 
-        # Install creates the skills, ~/.junie/AGENTS.md, and ~/.junie/config.json with mode 0644.
+        # Install creates the skills, models, ~/.junie/AGENTS.md, and ~/.junie/config.json with mode 0644.
         inst = self._run(BIN_INSTALL, ["junie"])
         self.assertEqual(inst.returncode, 0, inst.stdout + inst.stderr)
-        self.assertIn("installed=4", inst.stdout)
+        self.assertIn(f"installed={manifest_count}", inst.stdout)
         self.assertIn("[INSTALLED] ~/.junie/skills/mcporter-add/SKILL.md", inst.stdout)
         self.assertIn("[INSTALLED] ~/.junie/skills/mcporter-migrate/SKILL.md", inst.stdout)
         self.assertIn("[INSTALLED] ~/.junie/skills/mcporter-sync/SKILL.md", inst.stdout)
         self.assertIn("[INSTALLED] ~/.junie/skills/personal-voice/SKILL.md", inst.stdout)
+        self.assertIn("[INSTALLED] ~/.junie/models/anthropic-ladder.json", inst.stdout)
+        self.assertIn("[INSTALLED] ~/.junie/models/gemini-ladder.json", inst.stdout)
         self.assertIn("[INSTALLED] ~/.junie/AGENTS.md", inst.stdout)
         self.assertIn("[INSTALLED] ~/.junie/config.json", inst.stdout)
+        for model_name in expected_model_names:
+            installed_model = self.home / ".junie" / "models" / model_name
+            self.assertTrue(installed_model.is_file(), f"missing {model_name}")
+            self.assertFalse(installed_model.is_symlink())
+            self.assertEqual(stat.S_IMODE(installed_model.stat().st_mode), 0o644)
+        self.assertFalse((self.home / ".junie" / "models" / "litellm-gemini-decision-1.json").exists())
         for skill_name in ("mcporter-add", "mcporter-migrate", "mcporter-sync"):
             extra_skill = self.home / ".junie" / "skills" / skill_name / "SKILL.md"
             self.assertTrue(extra_skill.is_file())
@@ -1606,14 +1638,16 @@ sys.exit(0)
         doc_ok = self._run(BIN_DOCTOR, ["junie"])
         self.assertEqual(doc_ok.returncode, 0, doc_ok.stdout + doc_ok.stderr)
         self.assertIn("[OK] ~/.junie/skills/personal-voice/SKILL.md", doc_ok.stdout)
+        self.assertIn("[OK] ~/.junie/models/anthropic-ladder.json", doc_ok.stdout)
         self.assertIn("[OK] ~/.junie/AGENTS.md", doc_ok.stdout)
         self.assertIn("[OK] ~/.junie/config.json", doc_ok.stdout)
 
         # Re-running install is idempotent.
         reinst = self._run(BIN_INSTALL, ["junie"])
         self.assertEqual(reinst.returncode, 0, reinst.stdout + reinst.stderr)
-        self.assertIn("unchanged=4", reinst.stdout)
+        self.assertIn(f"unchanged={manifest_count}", reinst.stdout)
         self.assertIn("[OK] ~/.junie/skills/personal-voice/SKILL.md (unchanged)", reinst.stdout)
+        self.assertIn("[OK] ~/.junie/models/anthropic-ladder.json (unchanged)", reinst.stdout)
         self.assertIn(
             f"[OK] ~/.junie/AGENTS.md (unchanged, {len(rule_files)} rule(s))",
             reinst.stdout,
@@ -1704,6 +1738,11 @@ sys.exit(0)
             repo / "junie",
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
+        (repo / "litellm-proxy").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(
+            REPO_ROOT / "litellm-proxy" / "config.yaml",
+            repo / "litellm-proxy" / "config.yaml",
+        )
         bin_doctor = repo / "bin" / "doctor"
         bin_install = repo / "bin" / "install"
         rules_dir = repo / "junie" / "rules"
@@ -1751,6 +1790,108 @@ sys.exit(0)
         inst_empty = self._run(bin_install, ["junie"])
         self.assertEqual(inst_empty.returncode, 1)
         self.assertIn("no *.md rule files found", inst_empty.stdout)
+
+    def test_junie_models_generation_from_litellm_config(self) -> None:
+        """Verify `~/.junie/models/*.json` generation, new model pickup, and stale pruning."""
+        junie_hooks = str(REPO_ROOT / "junie" / "hooks")
+        if junie_hooks not in sys.path:
+            sys.path.insert(0, junie_hooks)
+        from _junie import build_litellm_models, sync_litellm_models
+
+        generated = build_litellm_models(REPO_ROOT / "litellm-proxy" / "config.yaml")
+        self.assertEqual(len(generated), 17)
+        self.assertNotIn("litellm-gemini-decision-1.json", generated)
+
+        for filename, content in generated.items():
+            data = json.loads(content)
+            self.assertEqual(data["id"], filename[:-5])
+            self.assertEqual(data["apiKey"], "${LITELLM_MASTER_KEY}")
+            self.assertEqual(
+                data["extraHeaders"],
+                {"x-litellm-session-id": "${JUNIE_LITELLM_SESSION_ID}"},
+            )
+            if "gemini" in filename:
+                self.assertEqual(data["apiType"], "Google")
+                self.assertTrue(data["baseUrl"].endswith(":generateContent"))
+                self.assertEqual(data["fasterModel"]["apiType"], "OpenAICompletion")
+                self.assertEqual(
+                    data["fasterModel"]["baseUrl"],
+                    "http://localhost:4000/v1/chat/completions",
+                )
+            else:
+                self.assertEqual(data["apiType"], "OpenAICompletion")
+                self.assertEqual(data["baseUrl"], "http://localhost:4000/v1/chat/completions")
+
+        self.assertEqual(
+            json.loads(generated["anthropic-ladder.json"])["displayName"],
+            "LiteLLM (Anthropic Ladder: Haiku → Sonnet → Opus)",
+        )
+        self.assertEqual(
+            json.loads(generated["gemini-ladder.json"])["displayName"],
+            "LiteLLM (Gemini Ladder: Low → Medium → High)",
+        )
+        self.assertEqual(
+            json.loads(generated["litellm-claude-haiku-5-5-low.json"])["displayName"],
+            "LiteLLM (Claude Haiku 5.5 - Low)",
+        )
+
+        # Adding a new model (e.g. Gemini 4 Carbon) to config.yaml generates its profile,
+        # and removing a LiteLLM profile prunes it without touching non-LiteLLM profiles.
+        temp_repo = self.tmp / "dynamic_models_repo"
+        (temp_repo / "junie").mkdir(parents=True)
+        (temp_repo / "litellm-proxy").mkdir(parents=True)
+        cfg_path = temp_repo / "litellm-proxy" / "config.yaml"
+        cfg_path.write_text(
+            "\n".join(
+                [
+                    "model_list:",
+                    "    -",
+                    "        model_name: gemini-4-carbon-low",
+                    "        litellm_params:",
+                    "            model: gemini/gemini-4-carbon",
+                    "            api_key: os.environ/GEMINI_API_KEY",
+                    "            reasoning_effort: low",
+                    "    -",
+                    "        model_name: claude-haiku-5-5-low",
+                    "        litellm_params:",
+                    "            model: anthropic/claude-haiku-5-5",
+                    "            api_key: os.environ/ANTHROPIC_API_KEY",
+                    "            reasoning_effort: low",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        models_dir = self.home / ".junie" / "models"
+        models_dir.mkdir(parents=True, exist_ok=True)
+        ollama_profile = models_dir / "ollama-qwen.json"
+        ollama_profile.write_text('{"id": "ollama-qwen"}\n', encoding="utf-8")
+        stale_litellm = models_dir / "litellm-old-model.json"
+        stale_litellm.write_text(
+            json.dumps(
+                {
+                    "id": "litellm-old-model",
+                    "baseUrl": "http://localhost:4000/v1/chat/completions",
+                    "apiKey": "${LITELLM_MASTER_KEY}",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        ok, msgs = sync_litellm_models(temp_repo / "junie", models_dir)
+        self.assertTrue(ok, msgs)
+        carbon_file = models_dir / "litellm-gemini-4-carbon-low.json"
+        self.assertTrue(carbon_file.is_file())
+        carbon_data = json.loads(carbon_file.read_text(encoding="utf-8"))
+        self.assertEqual(carbon_data["displayName"], "LiteLLM (Gemini 4 Carbon - Low)")
+        self.assertEqual(carbon_data["apiType"], "Google")
+        self.assertEqual(
+            carbon_data["baseUrl"],
+            "http://localhost:4000/v1beta/models/gemini-4-carbon-low:generateContent",
+        )
+        self.assertFalse(stale_litellm.exists())
+        self.assertTrue(ollama_profile.is_file())
 
     def test_safehouse_multiple_policies_concatenation(self) -> None:
         """Verify `safehouse/policies/*.sb` ordering and empty-policy error handling."""
