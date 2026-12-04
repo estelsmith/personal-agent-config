@@ -11,9 +11,6 @@ Random things I want to be consolidated/fixed in my personal agent configuration
   - Currently installed/configured globally, completely disconnected from the agent config repo.
 - Can `junie` install Junie itself? Probably.
 - https://github.com/Graphify-Labs/graphify for codebase knowledge? Or maybe chunkhound, or something similar?
-- Install and manage https://github.com/estelsmith/llm-task-dispatcher
-  - Probably can go in `junie` since it's junie-specific.
-  - Shallow clone of repo, run install/doctor commands internally?
 - Can we move away from custom `doctor`/`install` commands to Mise tasks, or a more generic config management system?
   - Ansible, etc.
 - [hk](https://hk.jdx.dev/) for global/local git hook management

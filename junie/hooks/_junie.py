@@ -11,7 +11,10 @@ separate JSON file for every model variant.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -34,6 +37,10 @@ CONFIG_MODE = 0o644
 MODELS_MODE = 0o644
 LITELLM_OPENAI_URL = "http://localhost:4000/v1/chat/completions"
 LITELLM_BASE_URL_PREFIX = "http://localhost:4000/"
+TASK_DISPATCHER_REPO_URL = "https://github.com/estelsmith/llm-task-dispatcher.git"
+TASK_DISPATCHER_DIR_NAME = "llm-task-dispatcher"
+TASK_DISPATCHER_ENV_NAME = "llm-task-dispatcher.env"
+TASK_DISPATCHER_ENV_MODE = 0o600
 _EFFORT_SUFFIXES = ("low", "medium", "high")
 
 
@@ -594,4 +601,253 @@ def check_litellm_models(
         )
         all_ok = all_ok and ok
         messages.append(msg)
+    return all_ok, messages
+
+
+def get_task_dispatcher_repo_url() -> str:
+    """Return the git URL for `llm-task-dispatcher`, allowing env override for tests."""
+    override = os.environ.get("TASK_DISPATCHER_REPO_URL", "").strip()
+    return override or TASK_DISPATCHER_REPO_URL
+
+
+def _run_subprocess(
+    args: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run a subprocess capturing UTF-8 stdout/stderr."""
+    return subprocess.run(
+        args,
+        cwd=str(cwd) if cwd is not None else None,
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+
+
+def _format_cmd_error(res: subprocess.CompletedProcess[str]) -> str:
+    """Extract a concise error string from a failed subprocess."""
+    for text in (res.stderr, res.stdout):
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if lines:
+            return "; ".join(lines[:3])
+    return f"exit {res.returncode}"
+
+
+def _resolve_repo_root(repo_root: Path | None = None) -> Path:
+    """Return the `personal-agent-config` repository root."""
+    if repo_root is not None:
+        return repo_root
+    env_root = os.environ.get("REPO_ROOT", "").strip()
+    if env_root:
+        return Path(env_root)
+    return Path(__file__).resolve().parents[2]
+
+
+def sync_task_dispatcher(
+    home: Path, *, repo_root: Path | None = None, force: bool = False
+) -> tuple[bool, list[str]]:
+    """Maintain a shallow clone of `llm-task-dispatcher` and run its `bin/junie install`."""
+    junie_home = home / ".junie"
+    repo_dir = junie_home / TASK_DISPATCHER_DIR_NAME
+    repo_url = get_task_dispatcher_repo_url()
+    junie_home.mkdir(parents=True, exist_ok=True)
+    messages: list[str] = []
+
+    if repo_dir.exists() or repo_dir.is_symlink():
+        is_valid_repo = (
+            not repo_dir.is_symlink()
+            and repo_dir.is_dir()
+            and (repo_dir / ".git").exists()
+        )
+        if not is_valid_repo:
+            if not force:
+                return False, [
+                    "[FAIL] ~/.junie/llm-task-dispatcher exists and is not a git repo (re-run with --force to replace)"
+                ]
+            if repo_dir.is_symlink() or repo_dir.is_file():
+                repo_dir.unlink()
+            else:
+                shutil.rmtree(repo_dir)
+
+    if repo_dir.exists():
+        status_res = _run_subprocess(["git", "-C", str(repo_dir), "status", "--porcelain"])
+        if status_res.returncode != 0:
+            return False, [
+                f"[FAIL] git status failed in ~/.junie/llm-task-dispatcher: {_format_cmd_error(status_res)}"
+            ]
+        if status_res.stdout.strip() and not force:
+            return False, [
+                "[FAIL] ~/.junie/llm-task-dispatcher has local modifications (re-run with --force to reset)"
+            ]
+
+        remote_res = _run_subprocess(
+            ["git", "-C", str(repo_dir), "remote", "get-url", "origin"]
+        )
+        if remote_res.returncode == 0 and remote_res.stdout.strip() != repo_url:
+            set_url_res = _run_subprocess(
+                ["git", "-C", str(repo_dir), "remote", "set-url", "origin", repo_url]
+            )
+            if set_url_res.returncode != 0:
+                return False, [
+                    f"[FAIL] git remote set-url failed: {_format_cmd_error(set_url_res)}"
+                ]
+
+        before_res = _run_subprocess(["git", "-C", str(repo_dir), "rev-parse", "HEAD"])
+        if before_res.returncode != 0:
+            return False, [
+                f"[FAIL] git rev-parse HEAD failed: {_format_cmd_error(before_res)}"
+            ]
+        before_sha = before_res.stdout.strip()
+
+        fetch_res = _run_subprocess(
+            ["git", "-C", str(repo_dir), "fetch", "--depth", "1", "origin"]
+        )
+        if fetch_res.returncode != 0:
+            return False, [
+                f"[FAIL] git fetch llm-task-dispatcher failed: {_format_cmd_error(fetch_res)}"
+            ]
+
+        fetch_head_res = _run_subprocess(
+            ["git", "-C", str(repo_dir), "rev-parse", "FETCH_HEAD"]
+        )
+        if fetch_head_res.returncode != 0:
+            return False, [
+                f"[FAIL] git rev-parse FETCH_HEAD failed: {_format_cmd_error(fetch_head_res)}"
+            ]
+        fetch_sha = fetch_head_res.stdout.strip()
+
+        if before_sha != fetch_sha or force or bool(status_res.stdout.strip()):
+            reset_res = _run_subprocess(
+                ["git", "-C", str(repo_dir), "reset", "--hard", "FETCH_HEAD"]
+            )
+            if reset_res.returncode != 0:
+                return False, [
+                    f"[FAIL] git reset llm-task-dispatcher failed: {_format_cmd_error(reset_res)}"
+                ]
+
+        if before_sha != fetch_sha:
+            messages.append(
+                f"[UPDATED] ~/.junie/llm-task-dispatcher ({before_sha[:7]}..{fetch_sha[:7]})"
+            )
+        else:
+            messages.append(
+                f"[OK] ~/.junie/llm-task-dispatcher (unchanged, {fetch_sha[:7]})"
+            )
+    else:
+        clone_res = _run_subprocess(
+            ["git", "clone", "--depth", "1", repo_url, str(repo_dir)]
+        )
+        if clone_res.returncode != 0:
+            return False, [
+                f"[FAIL] git clone llm-task-dispatcher failed: {_format_cmd_error(clone_res)}"
+            ]
+        head_res = _run_subprocess(["git", "-C", str(repo_dir), "rev-parse", "HEAD"])
+        head_sha = head_res.stdout.strip()[:7] if head_res.returncode == 0 else "unknown"
+        messages.append(f"[INSTALLED] ~/.junie/llm-task-dispatcher ({head_sha})")
+
+    installer = repo_dir / "bin" / "junie"
+    if not installer.is_file():
+        return False, messages + ["[FAIL] missing: ~/.junie/llm-task-dispatcher/bin/junie"]
+
+    resolved_root = _resolve_repo_root(repo_root)
+    source_env = resolved_root / TASK_DISPATCHER_ENV_NAME
+    if source_env.exists() or source_env.is_symlink():
+        if not source_env.is_file():
+            return False, messages + [
+                f"[FAIL] {TASK_DISPATCHER_ENV_NAME} is not a regular file"
+            ]
+        try:
+            env_text = source_env.read_text(encoding="utf-8")
+        except OSError as exc:
+            return False, messages + [
+                f"[FAIL] cannot read {TASK_DISPATCHER_ENV_NAME}: {exc}"
+            ]
+        env_ok, env_msg = sync_rendered_file(
+            repo_dir / ".env",
+            env_text,
+            mode=TASK_DISPATCHER_ENV_MODE,
+            label="~/.junie/llm-task-dispatcher/.env",
+            ok_suffix=TASK_DISPATCHER_ENV_NAME,
+            force=force,
+        )
+        messages.append(env_msg)
+        if not env_ok:
+            return False, messages
+
+    env = os.environ.copy()
+    env["JUNIE_HOME"] = str(junie_home)
+    inst_res = _run_subprocess([str(installer), "install"], cwd=repo_dir, env=env)
+    if inst_res.returncode != 0:
+        return False, messages + [
+            f"[FAIL] llm-task-dispatcher bin/junie install failed: {_format_cmd_error(inst_res)}"
+        ]
+
+    summary = "installed"
+    for line in reversed(inst_res.stdout.splitlines()):
+        stripped = line.strip()
+        if stripped.startswith("Done:"):
+            summary = stripped[len("Done:") :].strip().rstrip(".")
+            break
+    messages.append(f"[OK] llm-task-dispatcher ({summary})")
+    return True, messages
+
+
+def check_task_dispatcher(
+    home: Path, *, repo_root: Path | None = None
+) -> tuple[bool, list[str]]:
+    """Verify `~/.junie/llm-task-dispatcher` exists, `.env` matches if configured, and `bin/junie doctor` passes."""
+    junie_home = home / ".junie"
+    repo_dir = junie_home / TASK_DISPATCHER_DIR_NAME
+    if repo_dir.is_symlink() or not repo_dir.is_dir() or not (repo_dir / ".git").exists():
+        return False, [
+            "[FAIL] missing: ~/.junie/llm-task-dispatcher (run bin/install junie)"
+        ]
+
+    installer = repo_dir / "bin" / "junie"
+    if not installer.is_file():
+        return False, ["[FAIL] missing: ~/.junie/llm-task-dispatcher/bin/junie"]
+
+    messages: list[str] = ["[OK] ~/.junie/llm-task-dispatcher"]
+    all_ok = True
+
+    resolved_root = _resolve_repo_root(repo_root)
+    source_env = resolved_root / TASK_DISPATCHER_ENV_NAME
+    if source_env.exists() or source_env.is_symlink():
+        if not source_env.is_file():
+            all_ok = False
+            messages.append(f"[FAIL] {TASK_DISPATCHER_ENV_NAME} is not a regular file")
+        else:
+            try:
+                env_text = source_env.read_text(encoding="utf-8")
+            except OSError as exc:
+                all_ok = False
+                messages.append(f"[FAIL] cannot read {TASK_DISPATCHER_ENV_NAME}: {exc}")
+            else:
+                env_ok, env_msg = check_rendered_file(
+                    repo_dir / ".env",
+                    env_text,
+                    mode=TASK_DISPATCHER_ENV_MODE,
+                    label="~/.junie/llm-task-dispatcher/.env",
+                )
+                messages.append(env_msg)
+                if not env_ok:
+                    all_ok = False
+
+    env = os.environ.copy()
+    env["JUNIE_HOME"] = str(junie_home)
+    doc_res = _run_subprocess([str(installer), "doctor"], cwd=repo_dir, env=env)
+    if doc_res.returncode != 0:
+        problem_lines = [
+            line.strip()
+            for line in doc_res.stdout.splitlines()
+            if line.strip().startswith(("missing", "differs", "invalid", "Problems found"))
+        ]
+        detail = "; ".join(problem_lines) if problem_lines else _format_cmd_error(doc_res)
+        all_ok = False
+        messages.append(f"[FAIL] llm-task-dispatcher doctor: {detail}")
+    else:
+        messages.append("[OK] llm-task-dispatcher commands and agents match repo")
+
     return all_ok, messages

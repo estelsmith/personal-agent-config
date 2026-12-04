@@ -45,5 +45,6 @@ bin/doctor junie
 | `junie/skills/mcporter-sync/SKILL.md` | On-demand skill for generating/updating per-server bundled CLIs and skills from `.junie/mcporter.json`. |
 | `junie/skills/personal-voice/SKILL.md` | On-demand skill for writing docs in my voice when requested. |
 | `junie/manifest` | Maps static files and skills into `~/.junie/`. |
-| `junie/hooks/post-install` | Compiles `junie/rules/*.md` into `~/.junie/AGENTS.md`, renders `~/.junie/config.json`, and generates `~/.junie/models/*.json` from `litellm-proxy/config.yaml`. |
-| `junie/hooks/doctor` | Checks that `~/.junie/AGENTS.md`, `~/.junie/config.json`, and generated `~/.junie/models/*.json` match the repo sources. |
+| `llm-task-dispatcher.env` | Optional gitignored env file at the repo root, synced to `~/.junie/llm-task-dispatcher/.env` (`0600`) before `bin/junie install` and checked by `bin/doctor junie`. |
+| `junie/hooks/post-install` | Compiles `junie/rules/*.md` into `~/.junie/AGENTS.md`, renders `~/.junie/config.json`, generates `~/.junie/models/*.json` from `litellm-proxy/config.yaml`, and updates/installs `~/.junie/llm-task-dispatcher`. |
+| `junie/hooks/doctor` | Checks that `~/.junie/AGENTS.md`, `~/.junie/config.json`, generated `~/.junie/models/*.json`, and `~/.junie/llm-task-dispatcher` (including `.env` if configured) match the repo sources. |

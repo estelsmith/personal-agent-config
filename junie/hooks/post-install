@@ -7,13 +7,19 @@ import os
 import sys
 from pathlib import Path
 
-from _junie import sync_agents_md, sync_config_json, sync_litellm_models
+from _junie import (
+    sync_agents_md,
+    sync_config_json,
+    sync_litellm_models,
+    sync_task_dispatcher,
+)
 
 
 def main() -> int:
-    """Render and sync `~/.junie/AGENTS.md`, `~/.junie/config.json`, and `~/.junie/models/*.json`."""
+    """Render and sync `~/.junie/AGENTS.md`, `config.json`, `models/*.json`, and `llm-task-dispatcher`."""
     home = Path.home()
     system_dir = Path(os.environ.get("SYSTEM_DIR") or Path(__file__).resolve().parent.parent)
+    repo_root = Path(os.environ.get("REPO_ROOT") or system_dir.parent)
     agents_target = home / ".junie" / "AGENTS.md"
     config_target = home / ".junie" / "config.json"
     models_dir = home / ".junie" / "models"
@@ -32,7 +38,11 @@ def main() -> int:
     for msg in model_msgs:
         print(msg)
 
-    return 0 if (agents_ok and config_ok and models_ok) else 1
+    td_ok, td_msgs = sync_task_dispatcher(home, repo_root=repo_root, force=force)
+    for msg in td_msgs:
+        print(msg)
+
+    return 0 if (agents_ok and config_ok and models_ok and td_ok) else 1
 
 
 if __name__ == "__main__":

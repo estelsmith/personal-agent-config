@@ -206,6 +206,103 @@ sys.exit(0)
             env_path.chmod(0o600)
         return repo
 
+    def _create_fake_task_dispatcher_repo(
+        self, name: str = "task_dispatcher_origin"
+    ) -> tuple[Path, str]:
+        """Create a local git repo mimicking `llm-task-dispatcher` for offline tests."""
+        origin = self.tmp / name
+        (origin / "commands").mkdir(parents=True)
+        (origin / "agents").mkdir(parents=True)
+        (origin / "bin").mkdir(parents=True)
+
+        (origin / ".gitignore").write_text("/.env\n", encoding="utf-8")
+        (origin / "commands" / "task-dispatcher.md").write_text(
+            "# Task Dispatcher\n\nVersion 1.\n", encoding="utf-8"
+        )
+        (origin / "agents" / "task-dispatcher-planning.md").write_text(
+            "# Planning Agent\n\nVersion 1.\n", encoding="utf-8"
+        )
+        junie_script = origin / "bin" / "junie"
+        junie_script.write_text(
+            """#!/usr/bin/env bash
+set -euo pipefail
+REPO_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TARGET_HOME="${JUNIE_HOME:-$HOME/.junie}"
+cmd="${1:-help}"
+case "$cmd" in
+  install)
+    installed=0
+    updated=0
+    unchanged=0
+    for rel in commands/task-dispatcher.md agents/task-dispatcher-planning.md; do
+      src="$REPO_ROOT/$rel"
+      dest="$TARGET_HOME/$rel"
+      mkdir -p "$(dirname "$dest")"
+      if [[ ! -e "$dest" ]]; then
+        cp "$src" "$dest"
+        installed=$((installed + 1))
+      elif cmp -s "$src" "$dest"; then
+        unchanged=$((unchanged + 1))
+      else
+        cp "$src" "$dest"
+        updated=$((updated + 1))
+      fi
+    done
+    echo "Done: $installed installed, $updated updated, $unchanged unchanged."
+    ;;
+  doctor)
+    ok=0
+    problems=0
+    for rel in commands/task-dispatcher.md agents/task-dispatcher-planning.md; do
+      src="$REPO_ROOT/$rel"
+      dest="$TARGET_HOME/$rel"
+      if [[ ! -e "$dest" ]]; then
+        echo "missing    $dest"
+        problems=$((problems + 1))
+      elif ! cmp -s "$src" "$dest"; then
+        echo "differs    $dest"
+        problems=$((problems + 1))
+      else
+        echo "ok         $dest"
+        ok=$((ok + 1))
+      fi
+    done
+    if [[ $problems -gt 0 ]]; then
+      echo "Problems found: $ok ok, $problems with issues."
+      exit 1
+    fi
+    echo "All good: $ok files installed and up to date."
+    ;;
+  *)
+    echo "unknown command: $cmd" >&2
+    exit 2
+    ;;
+esac
+""",
+            encoding="utf-8",
+        )
+        junie_script.chmod(0o755)
+
+        subprocess.run(["git", "-C", str(origin), "init", "-q"], check=True)
+        subprocess.run(
+            ["git", "-C", str(origin), "config", "user.email", "test@example.com"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(origin), "config", "user.name", "Test"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(origin), "config", "commit.gpgsign", "false"],
+            check=True,
+        )
+        subprocess.run(["git", "-C", str(origin), "add", "."], check=True)
+        subprocess.run(
+            ["git", "-C", str(origin), "commit", "-q", "-m", "initial"],
+            check=True,
+        )
+        return origin, f"file://{origin}"
+
     def test_list_and_unknown_system(self) -> None:
         """Verify `--list` system discovery and exit code 2 on unknown system names."""
         res = self._run(BIN_DOCTOR, ["--list"])
@@ -1533,6 +1630,8 @@ sys.exit(0)
 
     def test_junie_install_and_doctor(self) -> None:
         """Verify `junie` rule compilation, config rendering, skills sync, and doctor checks."""
+        _, td_url = self._create_fake_task_dispatcher_repo()
+        td_env = {"TASK_DISPATCHER_REPO_URL": td_url}
         agents_path = self.home / ".junie" / "AGENTS.md"
         config_path = self.home / ".junie" / "config.json"
         skill_path = self.home / ".junie" / "skills" / "personal-voice" / "SKILL.md"
@@ -1602,9 +1701,13 @@ sys.exit(0)
         self.assertIn("hook=dry-run", dry.stdout)
 
         # Install creates the skills, models, ~/.junie/AGENTS.md, and ~/.junie/config.json with mode 0644.
-        inst = self._run(BIN_INSTALL, ["junie"])
+        inst = self._run(BIN_INSTALL, ["junie"], extra_env=td_env)
         self.assertEqual(inst.returncode, 0, inst.stdout + inst.stderr)
         self.assertIn(f"installed={manifest_count}", inst.stdout)
+        self.assertIn("[INSTALLED] ~/.junie/llm-task-dispatcher", inst.stdout)
+        self.assertIn("[OK] llm-task-dispatcher (2 installed, 0 updated, 0 unchanged)", inst.stdout)
+        self.assertTrue((self.home / ".junie" / "commands" / "task-dispatcher.md").is_file())
+        self.assertTrue((self.home / ".junie" / "agents" / "task-dispatcher-planning.md").is_file())
         self.assertIn("[INSTALLED] ~/.junie/skills/mcporter-add/SKILL.md", inst.stdout)
         self.assertIn("[INSTALLED] ~/.junie/skills/mcporter-migrate/SKILL.md", inst.stdout)
         self.assertIn("[INSTALLED] ~/.junie/skills/mcporter-sync/SKILL.md", inst.stdout)
@@ -1651,9 +1754,11 @@ sys.exit(0)
         self.assertIn("[OK] ~/.junie/models/anthropic-ladder.json", doc_ok.stdout)
         self.assertIn("[OK] ~/.junie/AGENTS.md", doc_ok.stdout)
         self.assertIn("[OK] ~/.junie/config.json", doc_ok.stdout)
+        self.assertIn("[OK] ~/.junie/llm-task-dispatcher", doc_ok.stdout)
+        self.assertIn("[OK] llm-task-dispatcher commands and agents match repo", doc_ok.stdout)
 
         # Re-running install is idempotent.
-        reinst = self._run(BIN_INSTALL, ["junie"])
+        reinst = self._run(BIN_INSTALL, ["junie"], extra_env=td_env)
         self.assertEqual(reinst.returncode, 0, reinst.stdout + reinst.stderr)
         self.assertIn(f"unchanged={manifest_count}", reinst.stdout)
         self.assertIn("[OK] ~/.junie/skills/personal-voice/SKILL.md (unchanged)", reinst.stdout)
@@ -1663,6 +1768,8 @@ sys.exit(0)
             reinst.stdout,
         )
         self.assertIn("[OK] ~/.junie/config.json (unchanged)", reinst.stdout)
+        self.assertIn("[OK] ~/.junie/llm-task-dispatcher (unchanged,", reinst.stdout)
+        self.assertIn("[OK] llm-task-dispatcher (0 installed, 0 updated, 2 unchanged)", reinst.stdout)
 
         # Content drift triggers doctor failure and install repair.
         agents_path.write_text("# stale\n", encoding="utf-8")
@@ -1670,7 +1777,7 @@ sys.exit(0)
         self.assertEqual(doc_drift.returncode, 1)
         self.assertIn("sha256 mismatch: ~/.junie/AGENTS.md", doc_drift.stdout)
 
-        fix_content = self._run(BIN_INSTALL, ["junie"])
+        fix_content = self._run(BIN_INSTALL, ["junie"], extra_env=td_env)
         self.assertEqual(fix_content.returncode, 0, fix_content.stdout + fix_content.stderr)
         self.assertIn("[UPDATED] ~/.junie/AGENTS.md", fix_content.stdout)
         self.assertEqual(agents_path.read_text(encoding="utf-8"), expected_text)
@@ -1681,7 +1788,7 @@ sys.exit(0)
         self.assertEqual(doc_mode.returncode, 1)
         self.assertIn("mode mismatch: ~/.junie/AGENTS.md", doc_mode.stdout)
 
-        fix_mode = self._run(BIN_INSTALL, ["junie"])
+        fix_mode = self._run(BIN_INSTALL, ["junie"], extra_env=td_env)
         self.assertEqual(fix_mode.returncode, 0, fix_mode.stdout + fix_mode.stderr)
         self.assertIn("mode 0600 -> 0644", fix_mode.stdout)
         self.assertEqual(stat.S_IMODE(agents_path.stat().st_mode), 0o644)
@@ -1693,7 +1800,7 @@ sys.exit(0)
         self.assertEqual(doc_sym.returncode, 1)
         self.assertIn("symlink (expected regular file): ~/.junie/AGENTS.md", doc_sym.stdout)
 
-        fix_sym = self._run(BIN_INSTALL, ["junie"])
+        fix_sym = self._run(BIN_INSTALL, ["junie"], extra_env=td_env)
         self.assertEqual(fix_sym.returncode, 0, fix_sym.stdout + fix_sym.stderr)
         self.assertIn("symlink replaced", fix_sym.stdout)
         self.assertFalse(agents_path.is_symlink())
@@ -1705,7 +1812,7 @@ sys.exit(0)
         self.assertEqual(doc_cfg_drift.returncode, 1)
         self.assertIn("sha256 mismatch: ~/.junie/config.json", doc_cfg_drift.stdout)
 
-        fix_cfg_content = self._run(BIN_INSTALL, ["junie"])
+        fix_cfg_content = self._run(BIN_INSTALL, ["junie"], extra_env=td_env)
         self.assertEqual(fix_cfg_content.returncode, 0, fix_cfg_content.stdout + fix_cfg_content.stderr)
         self.assertIn("[UPDATED] ~/.junie/config.json", fix_cfg_content.stdout)
         self.assertEqual(config_path.read_text(encoding="utf-8"), expected_config)
@@ -1715,7 +1822,7 @@ sys.exit(0)
         self.assertEqual(doc_cfg_mode.returncode, 1)
         self.assertIn("mode mismatch: ~/.junie/config.json", doc_cfg_mode.stdout)
 
-        fix_cfg_mode = self._run(BIN_INSTALL, ["junie"])
+        fix_cfg_mode = self._run(BIN_INSTALL, ["junie"], extra_env=td_env)
         self.assertEqual(fix_cfg_mode.returncode, 0, fix_cfg_mode.stdout + fix_cfg_mode.stderr)
         self.assertIn("mode 0600 -> 0644", fix_cfg_mode.stdout)
         self.assertEqual(stat.S_IMODE(config_path.stat().st_mode), 0o644)
@@ -1728,12 +1835,177 @@ sys.exit(0)
         self.assertEqual(doc_cfg_sym.returncode, 1)
         self.assertIn("symlink (expected regular file): ~/.junie/config.json", doc_cfg_sym.stdout)
 
-        fix_cfg_sym = self._run(BIN_INSTALL, ["junie"])
+        fix_cfg_sym = self._run(BIN_INSTALL, ["junie"], extra_env=td_env)
         self.assertEqual(fix_cfg_sym.returncode, 0, fix_cfg_sym.stdout + fix_cfg_sym.stderr)
         self.assertIn("symlink replaced", fix_cfg_sym.stdout)
         self.assertFalse(config_path.is_symlink())
         self.assertEqual(config_path.read_text(encoding="utf-8"), expected_config)
         self.assertEqual(cfg_sentinel.read_text(encoding="utf-8"), "keep-me\n")
+
+    def test_junie_task_dispatcher_update_and_doctor(self) -> None:
+        """Verify shallow clone updates, drift detection, and `--force` recovery for `llm-task-dispatcher`."""
+        origin, td_url = self._create_fake_task_dispatcher_repo("td_update_origin")
+        td_env = {"TASK_DISPATCHER_REPO_URL": td_url}
+        td_clone = self.home / ".junie" / "llm-task-dispatcher"
+        cmd_file = self.home / ".junie" / "commands" / "task-dispatcher.md"
+
+        inst = self._run(BIN_INSTALL, ["junie"], extra_env=td_env)
+        self.assertEqual(inst.returncode, 0, inst.stdout + inst.stderr)
+        rev_count = subprocess.run(
+            ["git", "-C", str(td_clone), "rev-list", "--count", "HEAD"],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        self.assertEqual(rev_count.stdout.strip(), "1")
+
+        # Installed file drift fails `bin/doctor junie` and is repaired by `bin/install junie`.
+        cmd_file.write_text("# drifted\n", encoding="utf-8")
+        doc_drift = self._run(BIN_DOCTOR, ["junie"])
+        self.assertEqual(doc_drift.returncode, 1)
+        self.assertIn("llm-task-dispatcher doctor:", doc_drift.stdout)
+        self.assertIn("differs", doc_drift.stdout)
+
+        repaired = self._run(BIN_INSTALL, ["junie"], extra_env=td_env)
+        self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
+        self.assertIn("0 installed, 1 updated, 1 unchanged", repaired.stdout)
+        self.assertEqual(
+            cmd_file.read_text(encoding="utf-8"), "# Task Dispatcher\n\nVersion 1.\n"
+        )
+
+        # Upstream commit updates the shallow clone and re-syncs installed files.
+        (origin / "commands" / "task-dispatcher.md").write_text(
+            "# Task Dispatcher\n\nVersion 2.\n", encoding="utf-8"
+        )
+        subprocess.run(["git", "-C", str(origin), "add", "."], check=True)
+        subprocess.run(
+            ["git", "-C", str(origin), "commit", "-q", "-m", "v2"],
+            check=True,
+        )
+        updated = self._run(BIN_INSTALL, ["junie"], extra_env=td_env)
+        self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+        self.assertIn("[UPDATED] ~/.junie/llm-task-dispatcher", updated.stdout)
+        self.assertIn("0 installed, 1 updated, 1 unchanged", updated.stdout)
+        self.assertEqual(
+            cmd_file.read_text(encoding="utf-8"), "# Task Dispatcher\n\nVersion 2.\n"
+        )
+        rev_count_after = subprocess.run(
+            ["git", "-C", str(td_clone), "rev-list", "--count", "HEAD"],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        self.assertEqual(rev_count_after.stdout.strip(), "1")
+
+        # Local modifications block update unless `--force` is passed.
+        (td_clone / "commands" / "task-dispatcher.md").write_text(
+            "# dirty\n", encoding="utf-8"
+        )
+        dirty = self._run(BIN_INSTALL, ["junie"], extra_env=td_env)
+        self.assertEqual(dirty.returncode, 1)
+        self.assertIn("has local modifications", dirty.stdout)
+
+        forced = self._run(BIN_INSTALL, ["--force", "junie"], extra_env=td_env)
+        self.assertEqual(forced.returncode, 0, forced.stdout + forced.stderr)
+        self.assertEqual(
+            (td_clone / "commands" / "task-dispatcher.md").read_text(encoding="utf-8"),
+            "# Task Dispatcher\n\nVersion 2.\n",
+        )
+
+        # Non-git directory at ~/.junie/llm-task-dispatcher fails doctor and requires `--force` to replace.
+        shutil.rmtree(td_clone)
+        td_clone.mkdir(parents=True)
+        (td_clone / "stray.txt").write_text("stray\n", encoding="utf-8")
+        doc_missing_git = self._run(BIN_DOCTOR, ["junie"])
+        self.assertEqual(doc_missing_git.returncode, 1)
+        self.assertIn("missing: ~/.junie/llm-task-dispatcher", doc_missing_git.stdout)
+
+        blocked = self._run(BIN_INSTALL, ["junie"], extra_env=td_env)
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn("exists and is not a git repo", blocked.stdout)
+
+        replaced = self._run(BIN_INSTALL, ["--force", "junie"], extra_env=td_env)
+        self.assertEqual(replaced.returncode, 0, replaced.stdout + replaced.stderr)
+        self.assertIn("[INSTALLED] ~/.junie/llm-task-dispatcher", replaced.stdout)
+
+    def test_junie_task_dispatcher_env_sync_and_doctor(self) -> None:
+        """Verify repo-root `llm-task-dispatcher.env` syncs to `~/.junie/llm-task-dispatcher/.env` before install/doctor."""
+        repo = self.tmp / "junie_env_repo"
+        shutil.copytree(
+            REPO_ROOT / "bin",
+            repo / "bin",
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+        shutil.copytree(
+            REPO_ROOT / "junie",
+            repo / "junie",
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+        (repo / "litellm-proxy").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(
+            REPO_ROOT / "litellm-proxy" / "config.yaml",
+            repo / "litellm-proxy" / "config.yaml",
+        )
+
+        _, td_url = self._create_fake_task_dispatcher_repo("td_env_origin")
+        td_env = {"TASK_DISPATCHER_REPO_URL": td_url}
+        bin_install = repo / "bin" / "install"
+        bin_doctor = repo / "bin" / "doctor"
+
+        repo_env = repo / "llm-task-dispatcher.env"
+        initial_env = "JUNIE_DEFAULT_MODEL=anthropic-ladder\n"
+        repo_env.write_text(initial_env, encoding="utf-8")
+        repo_env.chmod(0o600)
+
+        target_env = self.home / ".junie" / "llm-task-dispatcher" / ".env"
+
+        inst = self._run(bin_install, ["junie"], extra_env=td_env)
+        self.assertEqual(inst.returncode, 0, inst.stdout + inst.stderr)
+        self.assertIn("[INSTALLED] ~/.junie/llm-task-dispatcher/.env", inst.stdout)
+        self.assertTrue(target_env.is_file())
+        self.assertEqual(target_env.read_text(encoding="utf-8"), initial_env)
+        self.assertEqual(stat.S_IMODE(target_env.stat().st_mode), 0o600)
+
+        doc_ok = self._run(bin_doctor, ["junie"])
+        self.assertEqual(doc_ok.returncode, 0, doc_ok.stdout + doc_ok.stderr)
+        self.assertIn("[OK] ~/.junie/llm-task-dispatcher/.env", doc_ok.stdout)
+
+        reinst = self._run(bin_install, ["junie"], extra_env=td_env)
+        self.assertEqual(reinst.returncode, 0, reinst.stdout + reinst.stderr)
+        self.assertIn(
+            "[OK] ~/.junie/llm-task-dispatcher/.env (unchanged, llm-task-dispatcher.env)",
+            reinst.stdout,
+        )
+
+        # Drift on deployed .env fails doctor and is repaired by install.
+        target_env.write_text("JUNIE_DEFAULT_MODEL=stale\n", encoding="utf-8")
+        doc_drift = self._run(bin_doctor, ["junie"])
+        self.assertEqual(doc_drift.returncode, 1)
+        self.assertIn("sha256 mismatch: ~/.junie/llm-task-dispatcher/.env", doc_drift.stdout)
+
+        repaired = self._run(bin_install, ["junie"], extra_env=td_env)
+        self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
+        self.assertIn("[UPDATED] ~/.junie/llm-task-dispatcher/.env", repaired.stdout)
+        self.assertEqual(target_env.read_text(encoding="utf-8"), initial_env)
+
+        # Mode drift fails doctor and is repaired by install.
+        target_env.chmod(0o644)
+        doc_mode = self._run(bin_doctor, ["junie"])
+        self.assertEqual(doc_mode.returncode, 1)
+        self.assertIn("mode mismatch: ~/.junie/llm-task-dispatcher/.env", doc_mode.stdout)
+
+        repaired_mode = self._run(bin_install, ["junie"], extra_env=td_env)
+        self.assertEqual(repaired_mode.returncode, 0, repaired_mode.stdout + repaired_mode.stderr)
+        self.assertIn("mode 0644 -> 0600", repaired_mode.stdout)
+        self.assertEqual(stat.S_IMODE(target_env.stat().st_mode), 0o600)
+
+        # Updating repo llm-task-dispatcher.env updates deployed .env.
+        updated_env = "JUNIE_DEFAULT_MODEL=gemini-ladder\n"
+        repo_env.write_text(updated_env, encoding="utf-8")
+        updated = self._run(bin_install, ["junie"], extra_env=td_env)
+        self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+        self.assertIn("[UPDATED] ~/.junie/llm-task-dispatcher/.env", updated.stdout)
+        self.assertEqual(target_env.read_text(encoding="utf-8"), updated_env)
 
     def test_junie_multiple_rules_concatenation(self) -> None:
         """Verify `junie/rules/*.md` sort order, blank-file rejection, and empty-dir errors."""
@@ -1755,6 +2027,8 @@ sys.exit(0)
         )
         bin_doctor = repo / "bin" / "doctor"
         bin_install = repo / "bin" / "install"
+        _, td_url = self._create_fake_task_dispatcher_repo("td_rules_origin")
+        td_env = {"TASK_DISPATCHER_REPO_URL": td_url}
         rules_dir = repo / "junie" / "rules"
         base_rules = sorted(rules_dir.glob("*.md"), key=lambda p: p.name)
         total_rules = len(base_rules) + 2
@@ -1763,7 +2037,7 @@ sys.exit(0)
         (rules_dir / "zz-last.md").write_text("# Last Rule\n\nOmega.", encoding="utf-8")
         (rules_dir / "ignored.txt").write_text("should not be included\n", encoding="utf-8")
 
-        inst = self._run(bin_install, ["junie"])
+        inst = self._run(bin_install, ["junie"], extra_env=td_env)
         self.assertEqual(inst.returncode, 0, inst.stdout + inst.stderr)
         self.assertIn(f"from {total_rules} rule(s)", inst.stdout)
 
@@ -1787,7 +2061,7 @@ sys.exit(0)
         self.assertEqual(doc_stale.returncode, 1)
         self.assertIn("sha256 mismatch: ~/.junie/AGENTS.md", doc_stale.stdout)
 
-        reinst = self._run(bin_install, ["junie"])
+        reinst = self._run(bin_install, ["junie"], extra_env=td_env)
         self.assertEqual(reinst.returncode, 0, reinst.stdout + reinst.stderr)
         self.assertIn("Updated.\n", agents_path.read_text(encoding="utf-8"))
 
@@ -1797,7 +2071,7 @@ sys.exit(0)
         doc_empty = self._run(bin_doctor, ["junie"])
         self.assertEqual(doc_empty.returncode, 1)
         self.assertIn("no *.md rule files found", doc_empty.stdout)
-        inst_empty = self._run(bin_install, ["junie"])
+        inst_empty = self._run(bin_install, ["junie"], extra_env=td_env)
         self.assertEqual(inst_empty.returncode, 1)
         self.assertIn("no *.md rule files found", inst_empty.stdout)
 
