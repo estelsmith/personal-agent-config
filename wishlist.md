@@ -11,8 +11,6 @@ Random things I want to be consolidated/fixed in my personal agent configuration
   - Currently installed/configured globally, completely disconnected from the agent config repo.
 - Can `junie` install Junie itself? Probably.
 - https://github.com/Graphify-Labs/graphify for codebase knowledge? Or maybe chunkhound, or something similar?
-- Can we move away from custom `doctor`/`install` commands to Mise tasks, or a more generic config management system?
-  - Ansible, etc.
 - [hk](https://hk.jdx.dev/) for global/local git hook management
   - Useful for Graphify automatic graph updates on git checkout, update, or pre-commit.
 - `safehouse` currently allows Docker CLI tools (`Docker.app/Contents/Resources/{bin,cli-plugins}`) and broad Docker daemon access via `--enable=docker`. Implement a host-level Docker socket proxy so Junie can only work with the project-local Docker Compose setup and cannot abuse unrestricted Docker socket access (such as mounting host paths or escalating to root).
