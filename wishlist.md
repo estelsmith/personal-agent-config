@@ -15,9 +15,6 @@ Random things I want to be consolidated/fixed in my personal agent configuration
 - `safehouse` is not being installed/managed by this repo. It's expected to already exist. It should be installed by Mise.
 - I want to get rid of homebrew completely in exchange for Mise.
   - The only hard requirement for my agent config is that Mise be installed. May create a simple `bootstrap.sh` that downloads/installs the latest version to get things going.
-- `litellm-proxy` requires setting `.env` inside of it, and also seeds from `.env.example`.
-  - Move `.env` out of `litellm-proxy` to `/litellm-proxy.env`. Require the file exist and contain all env vars.
-  - Remove "seed" functionality all-together. It will result in a broken LiteLLM config anyway.
 - Ollama. Can be managed by Mise, and `doctor`/`install` can ensure the `embeddinggemma-2:740m` is installed for docmancer's use.
   - Currently installed/configured globally, completely disconnected from the agent config repo.
 - Can `junie` install Junie itself? Probably.

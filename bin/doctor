@@ -69,8 +69,7 @@ def check_system(repo_root: Path, system, style: Style) -> DoctorReport:
                 continue
 
             if not entry.target.exists() and not entry.target.is_symlink():
-                kind_note = f" (seed from {entry.rel_source})" if entry.kind == "seed" else ""
-                msg = f"missing: {entry.raw_target} ({entry.target}){kind_note}"
+                msg = f"missing: {entry.raw_target} ({entry.target})"
                 print(f"  {style.red('[FAIL]')} {msg}")
                 report.failed += 1
                 report.failures.append(msg)
@@ -83,7 +82,7 @@ def check_system(repo_root: Path, system, style: Style) -> DoctorReport:
                 report.failures.append(msg)
                 continue
 
-            if entry.kind == "sync" and entry.target.is_symlink():
+            if entry.target.is_symlink():
                 msg = f"symlink (expected regular file): {entry.raw_target}"
                 print(f"  {style.red('[FAIL]')} {msg}")
                 report.failed += 1
@@ -106,21 +105,6 @@ def check_system(repo_root: Path, system, style: Style) -> DoctorReport:
 
             try:
                 actual_mode = file_mode(entry.target)
-                if entry.kind == "seed":
-                    if (actual_mode & ~entry.mode) != 0:
-                        print(
-                            f"  {style.yellow('[WARN]')} {entry.raw_target} "
-                            f"(seed present; mode {format_mode(actual_mode)} is looser than {format_mode(entry.mode)})"
-                        )
-                        report.warned += 1
-                    else:
-                        print(
-                            f"  {style.green('[OK]')} {entry.raw_target} "
-                            f"(seed present, mode {format_mode(actual_mode)})"
-                        )
-                        report.passed += 1
-                    continue
-
                 src_hash = sha256_file(entry.source)
                 dst_hash = sha256_file(entry.target)
             except OSError as exc:

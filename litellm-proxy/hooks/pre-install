@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Pre-install hook for `litellm-proxy`.
+
+Requires `<repo>/litellm-proxy.env` to exist and define all required LiteLLM
+environment variables before `bin/install` syncs `~/litellm-proxy/.env`.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+from _bash_profile import validate_env_file
+
+
+def main() -> int:
+    """Validate `<repo>/litellm-proxy.env` exists and has all required env vars."""
+    repo_root = Path(
+        os.environ.get("REPO_ROOT") or Path(__file__).resolve().parents[2]
+    )
+    env_path = repo_root / "litellm-proxy.env"
+    ok, messages = validate_env_file(
+        env_path,
+        "litellm-proxy.env",
+        "copy litellm-proxy/.env.example to litellm-proxy.env and set all required env vars",
+    )
+    for msg in messages:
+        if msg.startswith("[WARN]") or msg.startswith("[FAIL]"):
+            print(msg)
+    if ok:
+        print("[OK] litellm-proxy.env defines required keys")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,4 +1,4 @@
-# <mode> <source> <target> [sync|seed|sync-or-seed]
+# <mode> <source> <target> [sync]
 # Static ~/.junie/ skills live here; ~/.junie/AGENTS.md (from rules/*.md), ~/.junie/config.json (${HOME} expanded), and ~/.junie/models/*.json (from litellm-proxy/config.yaml) are built by hooks/post-install.
 0644 skills/mcporter-add/SKILL.md                  ~/.junie/skills/mcporter-add/SKILL.md
 0644 skills/mcporter-migrate/SKILL.md              ~/.junie/skills/mcporter-migrate/SKILL.md

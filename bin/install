@@ -2,7 +2,7 @@
 """Sync config files from repo manifests and run system lifecycle hooks.
 
 Writes targets atomically so interrupted runs don't leave half-written dotfiles
-around `~/`, and preserves `seed` targets once created so local secrets stay put.
+around `~/`.
 """
 
 from __future__ import annotations
@@ -41,7 +41,6 @@ class SystemReport:
     name: str
     installed: int = 0
     updated: int = 0
-    seeded: int = 0
     unchanged: int = 0
     failed: int = 0
     hook_status: str = "none"
@@ -127,48 +126,6 @@ def install_system(
             broken_symlink = is_symlink and not entry.target.exists()
             exists = entry.target.exists() or is_symlink
 
-            if entry.kind == "seed":
-                if exists and not broken_symlink:
-                    if entry.target.is_dir():
-                        msg = f"target is a directory: {entry.raw_target}"
-                        print(f"  {style.red('[FAIL]')} {msg}")
-                        report.failed += 1
-                        report.failures.append(msg)
-                    elif not entry.target.is_file():
-                        msg = f"target is not a regular file: {entry.raw_target}"
-                        print(f"  {style.red('[FAIL]')} {msg}")
-                        report.failed += 1
-                        report.failures.append(msg)
-                    else:
-                        print(
-                            f"  {style.green('[OK]')} {entry.raw_target} (seed exists, preserved)"
-                        )
-                        report.unchanged += 1
-                elif dry_run:
-                    note = "broken symlink replaced, " if broken_symlink else ""
-                    print(
-                        f"  {style.cyan('[DRY-RUN]')} would seed {entry.raw_target} "
-                        f"from {entry.rel_source} ({note}mode {format_mode(entry.mode)})"
-                    )
-                    report.seeded += 1
-                else:
-                    try:
-                        atomic_copy_file(entry.source, entry.target, entry.mode)
-                    except OSError as exc:
-                        msg = f"could not seed {entry.raw_target}: {exc}"
-                        print(f"  {style.red('[FAIL]')} {msg}")
-                        report.failed += 1
-                        report.failures.append(msg)
-                    else:
-                        note = "broken symlink replaced, " if broken_symlink else ""
-                        print(
-                            f"  {style.yellow('[SEEDED]')} {entry.raw_target} "
-                            f"from {entry.rel_source} ({note}mode {format_mode(entry.mode)}); populate local secrets/config"
-                        )
-                        report.seeded += 1
-                continue
-
-            # kind == "sync"
             if entry.target.is_dir() and not is_symlink:
                 msg = f"target is a directory: {entry.raw_target}"
                 print(f"  {style.red('[FAIL]')} {msg}")
@@ -308,7 +265,7 @@ def install_system(
             )
             report.hook_status = "skipped (file errors)"
         else:
-            changed_count = report.installed + report.updated + report.seeded
+            changed_count = report.installed + report.updated
             env = os.environ.copy()
             env.update(
                 {
@@ -317,7 +274,6 @@ def install_system(
                     "SYSTEM_DIR": str(system.path),
                     "FILES_INSTALLED": str(report.installed),
                     "FILES_UPDATED": str(report.updated),
-                    "FILES_SEEDED": str(report.seeded),
                     "FILES_UNCHANGED": str(report.unchanged),
                     "FILES_CHANGED": "1" if changed_count > 0 else "0",
                     "FORCE": "1" if force else "0",
@@ -448,12 +404,12 @@ def main(argv: list[str] | None = None) -> int:
         total_failed += r.failed
         line = (
             f"  - {r.name}: installed={r.installed}, updated={r.updated}, "
-            f"seeded={r.seeded}, unchanged={r.unchanged}, failed={r.failed}, "
+            f"unchanged={r.unchanged}, failed={r.failed}, "
             f"hook={r.hook_status}"
         )
         if r.failed > 0:
             print(style.red(line))
-        elif r.installed + r.updated + r.seeded > 0:
+        elif r.installed + r.updated > 0:
             print(style.yellow(line))
         else:
             print(style.green(line))

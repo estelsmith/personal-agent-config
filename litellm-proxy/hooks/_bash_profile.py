@@ -271,6 +271,45 @@ def sync_bash_profile(env_path: Path, profile_path: Path) -> tuple[bool, str]:
     return True, "\n".join(messages)
 
 
+REQUIRED_ENV_KEYS = (
+    "LITELLM_MASTER_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+)
+PLACEHOLDER_VALUES = {
+    "sk-local-change-me",
+    "sk-ant-change-me",
+    "change-me",
+}
+
+
+def validate_env_file(
+    env_path: Path, display_name: str, missing_hint: str
+) -> tuple[bool, list[str]]:
+    """Validate that `env_path` exists and defines all required LiteLLM env vars."""
+    if not env_path.is_file():
+        return False, [f"[FAIL] missing {display_name} ({missing_hint})"]
+    try:
+        values = parse_dotenv(env_path)
+    except (OSError, UnicodeDecodeError) as exc:
+        return False, [f"[FAIL] cannot read {display_name}: {exc}"]
+
+    messages: list[str] = []
+    ok = True
+    for key in REQUIRED_ENV_KEYS:
+        val = values.get(key, "").strip()
+        if not val:
+            messages.append(f"[FAIL] {display_name} is missing non-empty {key}")
+            ok = False
+        elif val in PLACEHOLDER_VALUES:
+            messages.append(
+                f"[WARN] {display_name}: {key} still uses a placeholder value"
+            )
+        else:
+            messages.append(f"[OK] {display_name}: {key} is set")
+    return ok, messages
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point for `litellm-proxy/hooks/post-install` (`sync`) and `doctor` (`check`)."""
     args = sys.argv[1:] if argv is None else argv

@@ -51,7 +51,6 @@ class ManifestEntry:
     mode: int
     source: Path
     target: Path
-    kind: str  # "sync" or "seed"
     rel_source: str
     raw_target: str
 
@@ -221,8 +220,8 @@ def select_systems(repo_root: Path, requested: Iterable[str]) -> list[System]:
 def parse_manifest(system: System) -> list[ManifestEntry]:
     """Parse a system's `manifest` into validated `ManifestEntry` items.
 
-    Rejects source paths that escape `<system>/`, resolves `sync-or-seed` pairs
-    up front, and expands `~` and env vars on target paths.
+    Rejects source paths that escape `<system>/` (or the repo root for leading-`/`
+    repo-root paths) and expands `~` and env vars on target paths.
     """
     if system.manifest_path is None:
         return []
@@ -248,14 +247,14 @@ def parse_manifest(system: System) -> list[ManifestEntry]:
             continue
         if len(tokens) not in (3, 4):
             raise ValueError(
-                f"{system.manifest_path}:{lineno}: expected '<mode> <source> <target> [sync|seed|sync-or-seed]', got {len(tokens)} fields"
+                f"{system.manifest_path}:{lineno}: expected '<mode> <source> <target> [sync]', got {len(tokens)} fields"
             )
 
         mode_str, raw_source, raw_target = tokens[0], tokens[1], tokens[2]
         kind = tokens[3] if len(tokens) == 4 else "sync"
-        if kind not in ("sync", "seed", "sync-or-seed"):
+        if kind != "sync":
             raise ValueError(
-                f"{system.manifest_path}:{lineno}: invalid kind '{kind}' (expected 'sync', 'seed', or 'sync-or-seed')"
+                f"{system.manifest_path}:{lineno}: invalid kind '{kind}' (expected 'sync')"
             )
 
         try:
@@ -270,41 +269,27 @@ def parse_manifest(system: System) -> list[ManifestEntry]:
             )
 
         system_root = system.path.resolve()
+        repo_root = system.path.parent.resolve()
 
-        def _resolve_source(rel: str) -> Path:
-            candidate = (system.path / rel).resolve()
-            if candidate != system_root and system_root not in candidate.parents:
+        if raw_source.startswith("/"):
+            stripped_rel = raw_source.lstrip("/")
+            if not stripped_rel:
                 raise ValueError(
-                    f"{system.manifest_path}:{lineno}: source '{rel}' escapes system directory"
+                    f"{system.manifest_path}:{lineno}: empty repo-root source path '{raw_source}'"
                 )
-            return candidate
-
-        if kind == "sync-or-seed":
-            parts = raw_source.split("|")
-            if len(parts) != 2 or not parts[0] or not parts[1]:
+            source = (repo_root / stripped_rel).resolve()
+            if source != repo_root and repo_root not in source.parents:
                 raise ValueError(
-                    f"{system.manifest_path}:{lineno}: sync-or-seed source '{raw_source}' must be '<primary>|<seed>'"
+                    f"{system.manifest_path}:{lineno}: source '{raw_source}' escapes repository root"
                 )
-            primary_rel, seed_rel = parts
-            primary_source = _resolve_source(primary_rel)
-            seed_source = _resolve_source(seed_rel)
-            primary_unexpanded = system.path / primary_rel
-            if primary_unexpanded.exists() or primary_unexpanded.is_symlink():
-                rel_source = primary_rel
-                source = primary_source
-                resolved_kind = "sync"
-            else:
-                rel_source = seed_rel
-                source = seed_source
-                resolved_kind = "seed"
+            rel_source = stripped_rel
         else:
-            if "|" in raw_source:
+            source = (system.path / raw_source).resolve()
+            if source != system_root and system_root not in source.parents:
                 raise ValueError(
-                    f"{system.manifest_path}:{lineno}: '|' source syntax requires kind 'sync-or-seed'"
+                    f"{system.manifest_path}:{lineno}: source '{raw_source}' escapes system directory"
                 )
-            rel_source = raw_source
-            source = _resolve_source(rel_source)
-            resolved_kind = kind
+            rel_source = f"{system.name}/{raw_source}"
 
         expanded_target = os.path.expanduser(os.path.expandvars(raw_target))
         target = Path(expanded_target)
@@ -326,8 +311,7 @@ def parse_manifest(system: System) -> list[ManifestEntry]:
                 mode=mode,
                 source=source,
                 target=target,
-                kind=resolved_kind,
-                rel_source=f"{system.name}/{rel_source}",
+                rel_source=rel_source,
                 raw_target=raw_target,
             )
         )

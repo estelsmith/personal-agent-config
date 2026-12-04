@@ -36,10 +36,7 @@ Every system follows the same layout:
 ```
 
 - **System auto-discovery:** `bin/install` and `bin/doctor` pick up any top-level directory containing a `manifest` file or a `hooks/` folder (ignoring dotfiles, `bin/`, `tests/`, and `__pycache__/`). Systems are ordered topologically from optional `depends <system> ...` directives in manifests (breaking ties alphabetically), so prerequisites like `mise` run before `docmancer` and `steel-browser`.
-- **Manifest syncing:** Each line in `<system>/manifest` uses `<mode> <source> <target> [sync|seed|sync-or-seed]` (plus optional `depends <system> ...` lines):
-  - **sync:** (default) Atomically writes the file if it's missing, its SHA-256 hash differs from the repo, its permissions differ, or the target is a symlink.
-  - **seed:** Copies `<source>` to `<target>` only when the target doesn't exist yet, preserving local edits and secrets afterward.
-  - **sync-or-seed:** (`<primary>|<seed>`) Syncs `<primary>` when it exists in the repo (for example, a gitignored `.env`), or falls back to seeding `<seed>` (like `.env.example`).
+- **Manifest syncing:** Each line in `<system>/manifest` uses `<mode> <source> <target> [sync]` (plus optional `depends <system> ...` lines). Every entry atomically writes `<source>` (relative to `<system>/`, or relative to the repo root when prefixed with `/`) to `<target>` if it is missing, its SHA-256 hash differs from the repo, its permissions differ, or the target is a symlink.
 - **Lifecycle hooks:** `bin/install` runs executable scripts in `<system>/hooks/` before and after syncing files (for tasks like installing runtimes, compiling generated configs, or restarting services). `bin/doctor` runs `<system>/hooks/doctor` after checking manifest hashes and permissions.
 
 ## Quick Start
@@ -58,7 +55,7 @@ bin/install
 bin/doctor
 ```
 
-Check each system's README for machine prerequisites or first-time manual steps (like filling in API keys when a system seeds a placeholder `.env`).
+Check each system's README for machine prerequisites or first-time manual steps (like creating `litellm-proxy.env` with your API keys).
 
 ## CLI Reference
 
@@ -66,7 +63,7 @@ Check each system's README for machine prerequisites or first-time manual steps 
 
 Installs or updates manifest files and runs `pre-install` / `post-install` hooks across all discovered systems (or only the `SYSTEM` names you pass). Prints a color-coded summary (`green` when unchanged, `yellow` when files changed, `red` on failure) plus a `Failed Checks:` section if anything broke.
 
-- **`-n`, `--dry-run`:** Preview planned installs, updates, seeds, and hooks without modifying disk or running hooks.
+- **`-n`, `--dry-run`:** Preview planned installs, updates, and hooks without modifying disk or running hooks.
 - **`--no-hooks`:** Sync manifest files only, skipping `pre-install` and `post-install` hooks.
 - **`-f`, `--force`:** Reinstall `sync` files even when SHA-256 and permissions already match (also exports `FORCE=1` to `pre-install` / `post-install` hooks).
 - **`--list`:** List discovered system names and exit.
@@ -75,8 +72,7 @@ Installs or updates manifest files and runs `pre-install` / `post-install` hooks
 
 Verifies installed state and runtime health across all discovered systems (or only the `SYSTEM` names you pass).
 
-- **Sync verification:** Confirms every `sync` entry exists, matches the repo SHA-256 digest, and has the exact file mode (flagging symlinks or directory conflicts).
-- **Seed verification:** Confirms every `seed` entry exists and warns if its permissions are looser than the manifest mode.
+- **Sync verification:** Confirms every manifest entry exists, matches the repo SHA-256 digest, and has the exact file mode (flagging symlinks or directory conflicts).
 - **Live checks:** Runs `<system>/hooks/doctor` (if present).
 - **`--list`:** List discovered system names and exit.
 
@@ -86,13 +82,12 @@ Create a top-level `<system>/` directory with a `manifest` file, a `hooks/` fold
 
 1. Add `<system>/manifest` with one mapping per line (`~` and environment variables expand in `<target>`):
    ```text
-   # <mode> <source> <target> [sync|seed|sync-or-seed]
+   # <mode> <source> <target> [sync]
    0644 my-config.json    ~/.config/my-agent/config.json
-   0600 .env|.env.example ~/.config/my-agent/.env        sync-or-seed
    ```
 2. Optionally add executable (`0755`) hook scripts under `<system>/hooks/`:
    - **`hooks/pre-install`:** Runs before manifest sync (`REPO_ROOT`, `SYSTEM_NAME`, `SYSTEM_DIR`, `FORCE`).
-   - **`hooks/post-install`:** Runs after manifest sync (`REPO_ROOT`, `SYSTEM_NAME`, `SYSTEM_DIR`, `FILES_INSTALLED`, `FILES_UPDATED`, `FILES_SEEDED`, `FILES_UNCHANGED`, `FILES_CHANGED`, `FORCE`).
+   - **`hooks/post-install`:** Runs after manifest sync (`REPO_ROOT`, `SYSTEM_NAME`, `SYSTEM_DIR`, `FILES_INSTALLED`, `FILES_UPDATED`, `FILES_UNCHANGED`, `FILES_CHANGED`, `FORCE`).
    - **`hooks/doctor`:** Runs after manifest checks (`REPO_ROOT`, `SYSTEM_NAME`, `SYSTEM_DIR`). Lines prefixed with `[FAIL] ` show up in the `Failed Checks:` summary.
 
 ## Tests

@@ -1,4 +1,4 @@
-# <mode> <source> <target> [sync|seed|sync-or-seed]
+# <mode> <source> <target> [sync]
 depends mise
 0644 docker-compose.yml                                           ~/steel-browser/docker-compose.yml
 0644 mise-env.toml                                                ~/.config/mise/conf.d/steel-browser.toml

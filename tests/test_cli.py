@@ -201,7 +201,7 @@ sys.exit(0)
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
         if repo_env_content is not None:
-            env_path = repo / "litellm-proxy" / ".env"
+            env_path = repo / "litellm-proxy.env"
             env_path.write_text(repo_env_content, encoding="utf-8")
             env_path.chmod(0o600)
         return repo
@@ -220,9 +220,14 @@ sys.exit(0)
         self.assertIn("Unknown system(s): does-not-exist", bad.stderr)
 
     def test_litellm_install_doctor_and_drift_repair(self) -> None:
-        """Verify `litellm-proxy` dry-run, seed/sync install, doctor checks, and drift repair."""
+        """Verify `litellm-proxy` dry-run, sync install, doctor checks, and drift repair."""
         self._install_fake_docker()
-        repo = self._make_isolated_repo(repo_env_content=None)
+        initial_env = (
+            "LITELLM_MASTER_KEY=sk-local-initial\n"
+            "ANTHROPIC_API_KEY=sk-ant-initial\n"
+            "GEMINI_API_KEY=initial-gemini-key\n"
+        )
+        repo = self._make_isolated_repo(repo_env_content=initial_env)
         bin_doctor = repo / "bin" / "doctor"
         bin_install = repo / "bin" / "install"
 
@@ -240,11 +245,10 @@ sys.exit(0)
         self.assertFalse(self.docker_log.exists())
         self.assertIn("hook=dry-run", dry.stdout)
 
-        # Real install creates files, seeds .env (0600), syncs ~/.bash_profile, and runs compose workflow.
+        # Real install creates files, syncs .env (0600), syncs ~/.bash_profile, and runs compose workflow.
         inst = self._run(bin_install, ["litellm-proxy"])
         self.assertEqual(inst.returncode, 0, inst.stdout + inst.stderr)
-        self.assertIn("installed=5", inst.stdout)
-        self.assertIn("seeded=1", inst.stdout)
+        self.assertIn("installed=6", inst.stdout)
         self.assertIn("hook=ok", inst.stdout)
         self.assertIn("[ADDED] ~/.bash_profile", inst.stdout)
 
@@ -253,7 +257,7 @@ sys.exit(0)
         self.assertEqual(stat.S_IMODE(bash_profile.stat().st_mode), 0o600)
         self.assertEqual(
             bash_profile.read_text(encoding="utf-8"),
-            'export LITELLM_MASTER_KEY=sk-local-change-me\nexport JUNIE_LITELLM_SESSION_ID=""\n',
+            'export LITELLM_MASTER_KEY=sk-local-initial\nexport JUNIE_LITELLM_SESSION_ID=""\n',
         )
 
         env_file = self.home / "litellm-proxy" / ".env"
@@ -266,18 +270,13 @@ sys.exit(0)
         self.assertTrue(any("compose" in c and " down" in c for c in docker_cmds))
         self.assertTrue(any("compose" in c and " up -d --wait" in c for c in docker_cmds))
 
-        # Customize .env and verify re-install preserves it.
+        # Update ~/litellm-proxy/.env locally; doctor catches sha256 mismatch and ~/.bash_profile drift.
         custom_env = (
             "LITELLM_MASTER_KEY=sk-real-master\n"
             "ANTHROPIC_API_KEY=sk-ant-real\n"
             "GEMINI_API_KEY=real-gemini-key\n"
         )
         env_file.write_text(custom_env, encoding="utf-8")
-
-        reinst = self._run(bin_install, ["--no-hooks", "litellm-proxy"])
-        self.assertEqual(reinst.returncode, 0, reinst.stdout + reinst.stderr)
-        self.assertEqual(env_file.read_text(encoding="utf-8"), custom_env)
-        self.assertIn("seed exists, preserved", reinst.stdout)
 
         # Start ephemeral HTTP server to satisfy litellm liveliness probe.
         server = http.server.HTTPServer(("127.0.0.1", 0), _OkHandler)
@@ -286,17 +285,22 @@ sys.exit(0)
         try:
             health_url = f"http://127.0.0.1:{server.server_port}/health/liveliness"
 
-            # Doctor catches that ~/.bash_profile still has the old seed key.
+            # Doctor catches both sha256 mismatch on .env and ~/.bash_profile key mismatch.
             doc_stale = self._run(
                 bin_doctor,
                 ["litellm-proxy"],
                 extra_env={"LITELLM_HEALTH_URL": health_url},
             )
             self.assertEqual(doc_stale.returncode, 1)
+            self.assertIn("sha256 mismatch: ~/litellm-proxy/.env", doc_stale.stdout)
             self.assertIn(
                 "~/.bash_profile LITELLM_MASTER_KEY does not match ~/litellm-proxy/.env",
                 doc_stale.stdout,
             )
+
+            # Update repo litellm-proxy.env to match custom_env, then sync via bin/install.
+            (repo / "litellm-proxy.env").write_text(custom_env, encoding="utf-8")
+            env_file.write_text(custom_env, encoding="utf-8")
 
             # Running bin/install with unchanged manifest files and a healthy stack updates
             # ~/.bash_profile and skips docker compose pull/build/down/up.
@@ -365,7 +369,7 @@ sys.exit(0)
             self.docker_log.unlink(missing_ok=True)
             forced = self._run(bin_install, ["--force", "litellm-proxy"])
             self.assertEqual(forced.returncode, 0, forced.stdout + forced.stderr)
-            self.assertIn("updated=5", forced.stdout)
+            self.assertIn("updated=6", forced.stdout)
             forced_docker_cmds = self.docker_log.read_text(encoding="utf-8").splitlines()
             self.assertTrue(any("pull --ignore-buildable" in c for c in forced_docker_cmds))
             self.assertTrue(any("compose" in c and " build" in c for c in forced_docker_cmds))
@@ -658,18 +662,18 @@ sys.exit(0)
     def test_litellm_bash_profile_edge_cases(self) -> None:
         """Verify `LITELLM_MASTER_KEY` deduping, updating, and symlink preservation in `~/.bash_profile`."""
         self._install_fake_docker()
-        repo = self._make_isolated_repo(repo_env_content=None)
+        env_content = (
+            "LITELLM_MASTER_KEY=sk-real-master\n"
+            "ANTHROPIC_API_KEY=sk-ant-real\n"
+            "GEMINI_API_KEY=real-gemini-key\n"
+        )
+        repo = self._make_isolated_repo(repo_env_content=env_content)
         bin_doctor = repo / "bin" / "doctor"
         bin_install = repo / "bin" / "install"
         env_dir = self.home / "litellm-proxy"
         env_dir.mkdir(parents=True, exist_ok=True)
         env_file = env_dir / ".env"
-        env_file.write_text(
-            "LITELLM_MASTER_KEY=sk-real-master\n"
-            "ANTHROPIC_API_KEY=sk-ant-real\n"
-            "GEMINI_API_KEY=real-gemini-key\n",
-            encoding="utf-8",
-        )
+        env_file.write_text(env_content, encoding="utf-8")
         env_file.chmod(0o600)
 
         # Existing ~/.bash_profile without trailing newline, with comments & similar var name.
@@ -795,7 +799,7 @@ sys.exit(0)
             server.server_close()
 
     def test_litellm_repo_env_syncs_and_updates_bash_profile(self) -> None:
-        """Verify repo `.env` `sync-or-seed` behavior and `~/.bash_profile` key updates."""
+        """Verify repo `/litellm-proxy.env` sync behavior and `~/.bash_profile` key updates."""
         self._install_fake_docker()
         initial_env = (
             "LITELLM_MASTER_KEY=sk-initial-key\n"
@@ -805,7 +809,7 @@ sys.exit(0)
         repo = self._make_isolated_repo(repo_env_content=initial_env)
         bin_doctor = repo / "bin" / "doctor"
         bin_install = repo / "bin" / "install"
-        repo_env = repo / "litellm-proxy" / ".env"
+        repo_env = repo / "litellm-proxy.env"
 
         server = http.server.HTTPServer(("127.0.0.1", 0), _OkHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -813,7 +817,7 @@ sys.exit(0)
         try:
             health_url = f"http://127.0.0.1:{server.server_port}/health/liveliness"
 
-            # Initial install syncs repo litellm-proxy/.env (not .env.example) and updates ~/.bash_profile.
+            # Initial install syncs repo /litellm-proxy.env and updates ~/.bash_profile.
             inst = self._run(
                 bin_install,
                 ["litellm-proxy"],
@@ -821,7 +825,7 @@ sys.exit(0)
             )
             self.assertEqual(inst.returncode, 0, inst.stdout + inst.stderr)
             self.assertIn("installed=6", inst.stdout)
-            self.assertIn("seeded=0", inst.stdout)
+            self.assertNotIn("seeded=", inst.stdout)
             self.assertIn("[ADDED] ~/.bash_profile", inst.stdout)
 
             target_env = self.home / "litellm-proxy" / ".env"
@@ -938,7 +942,7 @@ sys.exit(0)
         rc_dry, out_dry = self._run_tty(bin_install, ["--dry-run", "alpha"])
         self.assertEqual(rc_dry, 0, out_dry)
         self.assertIn(
-            "\033[33m  - alpha: installed=1, updated=0, seeded=0, unchanged=0, failed=0, hook=none\033[0m",
+            "\033[33m  - alpha: installed=1, updated=0, unchanged=0, failed=0, hook=none\033[0m",
             out_dry,
         )
 
@@ -946,7 +950,7 @@ sys.exit(0)
         rc_inst, out_inst = self._run_tty(bin_install, ["alpha"])
         self.assertEqual(rc_inst, 0, out_inst)
         self.assertIn(
-            "\033[33m  - alpha: installed=1, updated=0, seeded=0, unchanged=0, failed=0, hook=none\033[0m",
+            "\033[33m  - alpha: installed=1, updated=0, unchanged=0, failed=0, hook=none\033[0m",
             out_inst,
         )
         self.assertNotIn("Failed Checks:", out_inst)
@@ -955,11 +959,11 @@ sys.exit(0)
         rc_both, out_both = self._run_tty(bin_install, [])
         self.assertEqual(rc_both, 1, out_both)
         self.assertIn(
-            "\033[32m  - alpha: installed=0, updated=0, seeded=0, unchanged=1, failed=0, hook=none\033[0m",
+            "\033[32m  - alpha: installed=0, updated=0, unchanged=1, failed=0, hook=none\033[0m",
             out_both,
         )
         self.assertIn(
-            "\033[31m  - beta: installed=1, updated=0, seeded=0, unchanged=0, failed=1, hook=failed (exit 1)\033[0m",
+            "\033[31m  - beta: installed=1, updated=0, unchanged=0, failed=1, hook=failed (exit 1)\033[0m",
             out_both,
         )
         self.assertIn("Failed Checks:", out_both)
@@ -978,7 +982,13 @@ sys.exit(0)
                 {"Service": "db", "State": "running", "Health": "healthy"},
             ]
         )
-        repo = self._make_isolated_repo(repo_env_content=None)
+        repo = self._make_isolated_repo(
+            repo_env_content=(
+                "LITELLM_MASTER_KEY=sk-local-test\n"
+                "ANTHROPIC_API_KEY=sk-ant-test\n"
+                "GEMINI_API_KEY=test-gemini-key\n"
+            )
+        )
         bin_doctor = repo / "bin" / "doctor"
         bin_install = repo / "bin" / "install"
 
@@ -2083,16 +2093,16 @@ sys.exit(0)
             server.shutdown()
             server.server_close()
 
-    def test_symlink_parity_and_special_targets_for_seed_and_sync(self) -> None:
-        """Verify seed/sync broken-symlink, live-symlink, and symlink-to-dir parity."""
+    def test_symlink_parity_and_special_targets_for_sync(self) -> None:
+        """Verify sync broken-symlink, live-symlink, and symlink-to-dir parity, plus manifest validation."""
         repo = self._make_isolated_repo(repo_env_content=None)
         demo = repo / "demo"
         demo.mkdir()
         (demo / "sync.txt").write_text("sync-body\n", encoding="utf-8")
-        (demo / "seed.txt").write_text("seed-body\n", encoding="utf-8")
+        (demo / "broken.txt").write_text("broken-body\n", encoding="utf-8")
         (demo / "manifest").write_text(
             "0644 sync.txt ~/.demo/sync.txt sync\n"
-            "0600 seed.txt ~/.demo/seed.txt seed\n",
+            "0600 broken.txt ~/.demo/broken.txt\n",
             encoding="utf-8",
         )
         bin_install = repo / "bin" / "install"
@@ -2101,23 +2111,23 @@ sys.exit(0)
         demo_dir = self.home / ".demo"
         demo_dir.mkdir(parents=True)
         sync_target = demo_dir / "sync.txt"
-        seed_target = demo_dir / "seed.txt"
+        broken_target = demo_dir / "broken.txt"
 
-        # 1. Broken symlink on a seed target fails doctor and is repaired by install.
-        seed_target.symlink_to(self.tmp / "nonexistent-seed")
+        # 1. Broken symlink on a sync target fails doctor and is repaired by install.
+        broken_target.symlink_to(self.tmp / "nonexistent-target")
         sync_target.write_text("sync-body\n", encoding="utf-8")
         sync_target.chmod(0o644)
 
         doc_broken = self._run(bin_doctor, ["demo"])
         self.assertEqual(doc_broken.returncode, 1)
-        self.assertIn("broken symlink: ~/.demo/seed.txt", doc_broken.stdout)
+        self.assertIn("broken symlink: ~/.demo/broken.txt", doc_broken.stdout)
 
         inst_repair = self._run(bin_install, ["demo"])
         self.assertEqual(inst_repair.returncode, 0, inst_repair.stdout + inst_repair.stderr)
         self.assertIn("broken symlink replaced", inst_repair.stdout)
-        self.assertFalse(seed_target.is_symlink())
-        self.assertEqual(seed_target.read_text(encoding="utf-8"), "seed-body\n")
-        self.assertEqual(stat.S_IMODE(seed_target.stat().st_mode), 0o600)
+        self.assertFalse(broken_target.is_symlink())
+        self.assertEqual(broken_target.read_text(encoding="utf-8"), "broken-body\n")
+        self.assertEqual(stat.S_IMODE(broken_target.stat().st_mode), 0o600)
 
         # 2. Live symlink on a sync target fails doctor even when content & mode match.
         real_copy = self.tmp / "real-sync.txt"
@@ -2146,6 +2156,53 @@ sys.exit(0)
 
         doc_ok = self._run(bin_doctor, ["demo"])
         self.assertEqual(doc_ok.returncode, 0, doc_ok.stdout + doc_ok.stderr)
+
+        # 4. Legacy `seed` / `sync-or-seed` kinds and repo-root escapes are rejected.
+        for bad_line, expected_err in (
+            ("0600 broken.txt ~/.demo/broken.txt seed\n", "invalid kind 'seed'"),
+            ("0600 .env|.env.example ~/.demo/.env sync-or-seed\n", "invalid kind 'sync-or-seed'"),
+            ("0600 /../outside.env ~/.demo/.env\n", "escapes repository root"),
+        ):
+            (demo / "manifest").write_text(bad_line, encoding="utf-8")
+            bad_res = self._run(bin_doctor, ["demo"])
+            self.assertEqual(bad_res.returncode, 1)
+            self.assertIn(expected_err, bad_res.stdout)
+
+    def test_litellm_requires_root_env_with_all_vars(self) -> None:
+        """Verify `litellm-proxy` requires `/litellm-proxy.env` with all required env vars."""
+        self._install_fake_docker()
+        repo = self._make_isolated_repo(repo_env_content=None)
+        bin_install = repo / "bin" / "install"
+        bin_doctor = repo / "bin" / "doctor"
+
+        # Missing /litellm-proxy.env fails pre-install hook and stops install before syncing.
+        missing_inst = self._run(bin_install, ["litellm-proxy"])
+        self.assertEqual(missing_inst.returncode, 1)
+        self.assertIn("missing litellm-proxy.env", missing_inst.stdout)
+        self.assertIn("hook=pre-install failed (exit 1)", missing_inst.stdout)
+        self.assertFalse((self.home / "litellm-proxy").exists())
+
+        # Missing /litellm-proxy.env also fails doctor.
+        missing_doc = self._run(bin_doctor, ["litellm-proxy"])
+        self.assertEqual(missing_doc.returncode, 1)
+        self.assertIn("missing repo source: litellm-proxy.env", missing_doc.stdout)
+
+        # Incomplete /litellm-proxy.env (missing GEMINI_API_KEY) fails pre-install hook.
+        repo_env = repo / "litellm-proxy.env"
+        repo_env.write_text(
+            "LITELLM_MASTER_KEY=sk-master\n"
+            "ANTHROPIC_API_KEY=sk-ant-real\n"
+            "GEMINI_API_KEY=\n",
+            encoding="utf-8",
+        )
+        repo_env.chmod(0o600)
+        incomplete_inst = self._run(bin_install, ["litellm-proxy"])
+        self.assertEqual(incomplete_inst.returncode, 1)
+        self.assertIn(
+            "litellm-proxy.env is missing non-empty GEMINI_API_KEY",
+            incomplete_inst.stdout,
+        )
+        self.assertFalse((self.home / "litellm-proxy" / ".env").exists())
 
     def test_manifest_depends_ordering_cycles_and_duplicate_targets(self) -> None:
         """Verify topological ordering, dependency error checks, and duplicate target rejection."""

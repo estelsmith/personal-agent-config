@@ -46,24 +46,20 @@ This hooks into LiteLLM to fix four Junie rough edges:
 
 ## Quick Start
 
-1. **Install files and bring up the stack** (on a fresh machine, this seeds `~/litellm-proxy/.env` from `.env.example` unless you already keep a gitignored `litellm-proxy/.env` in the repo):
+1. **Create `litellm-proxy.env` at the repository root** and fill in `LITELLM_MASTER_KEY`, `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY`:
    ```bash
-   bin/install litellm-proxy
+   cp litellm-proxy/.env.example litellm-proxy.env
+   chmod 600 litellm-proxy.env
    ```
-2. **Fill in real keys** (if `.env` was just seeded with placeholders):
-   Edit `~/litellm-proxy/.env` and set `LITELLM_MASTER_KEY`, `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY`.
-3. **Sync `LITELLM_MASTER_KEY` to `~/.bash_profile` and recreate the containers with the real keys:**
+   `bin/install litellm-proxy` requires `litellm-proxy.env` to exist and define all three keys before syncing `~/litellm-proxy/.env`.
+2. **Install files, sync `~/.bash_profile`, and bring up the stack:**
    ```bash
-   # Syncs export LITELLM_MASTER_KEY=... into ~/.bash_profile
    bin/install litellm-proxy
-
-   # Recreate containers if they first started with placeholder keys
-   docker compose --project-directory ~/litellm-proxy -f ~/litellm-proxy/docker-compose.yml up -d --force-recreate
 
    # Export LITELLM_MASTER_KEY in your current shell (needed by safehouse too)
    source ~/.bash_profile
    ```
-4. **Check stack and proxy health:**
+3. **Check stack and proxy health:**
    ```bash
    bin/doctor litellm-proxy
    ```
@@ -87,6 +83,7 @@ docker compose --project-directory ~/litellm-proxy -f ~/litellm-proxy/docker-com
 | `litellm-proxy/custom_callbacks.py` | `~/litellm-proxy/custom_callbacks.py` | Google routing patch, Haiku side-request pinning, and capability-filter cleanup. |
 | `litellm-proxy/gemini_decision_adapter.py` | `~/litellm-proxy/gemini_decision_adapter.py` | Sidecar translating LiteLLM classifier calls to the Gemini Decisions API. |
 | `litellm-proxy/Dockerfile.adapter` | `~/litellm-proxy/Dockerfile.adapter` | Container image for the Gemini Decisions sidecar. |
-| `litellm-proxy/.env\|.env.example` | `~/litellm-proxy/.env` | Syncs gitignored `.env` if present; otherwise seeds from `.env.example`. |
+| `/litellm-proxy.env` | `~/litellm-proxy/.env` | Syncs gitignored `litellm-proxy.env` from the repo root (required). |
+| `litellm-proxy/hooks/pre-install` | *(hook)* | Verifies `litellm-proxy.env` exists and defines all required env vars. |
 | `litellm-proxy/hooks/post-install` | *(hook)* | Syncs `LITELLM_MASTER_KEY` to `~/.bash_profile` and manages Compose restarts. |
 | `litellm-proxy/hooks/doctor` | *(hook)* | Checks `.env` keys, `~/.bash_profile`, containers, and `:4000/health/liveliness`. |
