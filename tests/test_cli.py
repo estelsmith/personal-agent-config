@@ -2435,6 +2435,152 @@ sys.exit(0)
         self.assertNotIn("Traceback", doc.stdout + doc.stderr)
         self.assertIn("missing agent_servers.junie-safehouse.command", doc.stdout)
 
+    def test_litellm_compose_lifecycle_summarizes_pull_and_build(self) -> None:
+        """Verify `litellm-proxy` install hides raw `docker compose` spam and summarizes steps."""
+        initial_env = (
+            "LITELLM_MASTER_KEY=sk-local-initial\n"
+            "ANTHROPIC_API_KEY=sk-ant-initial\n"
+            "GEMINI_API_KEY=initial-gemini-key\n"
+        )
+        repo = self._make_isolated_repo(repo_env_content=initial_env)
+        bin_install = repo / "bin" / "install"
+
+        state_data = {
+            "images": {
+                "ghcr.io/berriai/litellm:main-stable": "sha256:old-litellm",
+                "postgres:16-alpine": "sha256:same-db",
+                "litellm-proxy-gemini-decision-adapter": "sha256:old-adapter",
+            },
+            "pull_updates": {
+                "ghcr.io/berriai/litellm:main-stable": "sha256:new-litellm",
+            },
+            "build_cached": False,
+            "fail_step": None,
+        }
+        self.docker_state.write_text(json.dumps(state_data), encoding="utf-8")
+
+        script = self.fake_bin / "docker"
+        script.write_text(
+            """#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+state_path = Path(os.environ["FAKE_DOCKER_STATE"])
+state = json.loads(state_path.read_text(encoding="utf-8"))
+args = sys.argv[1:]
+
+if args == ["info"]:
+    sys.exit(0)
+
+if len(args) >= 3 and args[:2] == ["image", "inspect"]:
+    img = args[-1]
+    img_id = state.get("images", {}).get(img)
+    if not img_id:
+        print(f"Error: No such image: {img}", file=sys.stderr)
+        sys.exit(1)
+    print(img_id)
+    sys.exit(0)
+
+if len(args) >= 1 and args[0] == "compose":
+    if "config" in args and "--format" in args and "json" in args:
+        print(json.dumps({
+            "name": "litellm-proxy",
+            "services": {
+                "litellm": {"image": "ghcr.io/berriai/litellm:main-stable"},
+                "gemini-decision-adapter": {"build": {"context": "."}},
+                "db": {"image": "postgres:16-alpine"},
+            },
+        }))
+        sys.exit(0)
+    if "pull" in args:
+        for i in range(50):
+            print(f"Downloading layer {i}: [=====>] 12MB/12MB")
+        if state.get("fail_step") == "pull":
+            print("pull access denied", file=sys.stderr)
+            sys.exit(1)
+        for img, new_id in state.get("pull_updates", {}).items():
+            state["images"][img] = new_id
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        sys.exit(0)
+    if "build" in args:
+        print("#1 [internal] load build definition from Dockerfile.adapter")
+        print("#1 DONE 0.0s")
+        if state.get("fail_step") == "build":
+            print("ERROR: failed to solve: pip install failed", file=sys.stderr)
+            sys.exit(1)
+        if state.get("build_cached"):
+            print("#6 [1/2] FROM python:3.12-slim")
+            print("#6 CACHED")
+            print("#7 [2/2] RUN pip install httpx")
+            print("#7 CACHED")
+        else:
+            print("#6 [1/2] FROM python:3.12-slim")
+            print("#6 CACHED")
+            print("#7 [2/2] RUN pip install httpx")
+            print("Collecting httpx...")
+            print("#7 DONE 2.4s")
+            state["images"]["litellm-proxy-gemini-decision-adapter"] = "sha256:new-adapter"
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+        sys.exit(0)
+    if "down" in args:
+        print("Container litellm-proxy-litellm-1 Removing")
+        print("Network litellm-proxy_default Removing")
+        sys.exit(0)
+    if "up" in args:
+        print("Container litellm-proxy-db-1 Starting")
+        print("Container litellm-proxy-litellm-1 Healthy")
+        sys.exit(0)
+    if "ps" in args:
+        print("NAME  STATUS")
+        sys.exit(0)
+
+sys.exit(0)
+""",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+
+        # 1. First install: litellm downloads new image, db is up to date, adapter builds.
+        inst1 = self._run(bin_install, ["litellm-proxy"])
+        self.assertEqual(inst1.returncode, 0, inst1.stdout + inst1.stderr)
+        self.assertNotIn("Downloading layer", inst1.stdout)
+        self.assertNotIn("Collecting httpx", inst1.stdout)
+        self.assertNotIn("Container litellm-proxy-db-1 Starting", inst1.stdout)
+        self.assertIn(
+            "litellm: downloaded new image (ghcr.io/berriai/litellm:main-stable)",
+            inst1.stdout,
+        )
+        self.assertIn("db: image is up to date (postgres:16-alpine)", inst1.stdout)
+        self.assertIn("gemini-decision-adapter: built image", inst1.stdout)
+        self.assertIn("Stack stopped", inst1.stdout)
+        self.assertIn("Stack started and healthy", inst1.stdout)
+
+        # 2. Forced install with no new pull and cached build reports up-to-date/cached.
+        state_data["images"]["ghcr.io/berriai/litellm:main-stable"] = "sha256:new-litellm"
+        state_data["images"]["litellm-proxy-gemini-decision-adapter"] = "sha256:new-adapter"
+        state_data["pull_updates"] = {}
+        state_data["build_cached"] = True
+        self.docker_state.write_text(json.dumps(state_data), encoding="utf-8")
+
+        inst2 = self._run(bin_install, ["--force", "litellm-proxy"])
+        self.assertEqual(inst2.returncode, 0, inst2.stdout + inst2.stderr)
+        self.assertIn(
+            "litellm: image is up to date (ghcr.io/berriai/litellm:main-stable)",
+            inst2.stdout,
+        )
+        self.assertIn("gemini-decision-adapter: build cached (no changes)", inst2.stdout)
+
+        # 3. Build failure surfaces captured error output cleanly.
+        state_data["fail_step"] = "build"
+        self.docker_state.write_text(json.dumps(state_data), encoding="utf-8")
+
+        inst_fail = self._run(bin_install, ["--force", "litellm-proxy"])
+        self.assertEqual(inst_fail.returncode, 1)
+        self.assertIn("pip install failed", inst_fail.stdout + inst_fail.stderr)
+        self.assertIn("Error: docker compose build failed (exit 1)", inst_fail.stdout + inst_fail.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

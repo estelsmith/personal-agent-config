@@ -10,8 +10,6 @@ Random things I want to be consolidated/fixed in my personal agent configuration
 - Why `python3` instead of `python` in CLI? Both are in Mise, so maybe switch to `python` so it always uses the current version.
 - The CLI tooling for `doctor`/`install` is pretty garbage. It needs to be rewritten to be more coherent.
   - This is what you get for blindly vibe-coding a CLI tool without quality enforcement. LLMs can reason about this shit but humans can't.
-- `litellm-proxy` system install exposes the raw `docker compose` ouputs, which streams hundred of lines when downloading/building images.
-  - I don't need to see the raw output. Just a summary of what steps are happening. Such as if `litellm-proxy` image downloads, note that a new image was downloaded. Or if a build actually took place, then note that.
 - `safehouse` is not being installed/managed by this repo. It's expected to already exist. It should be installed by Mise.
 - I want to get rid of homebrew completely in exchange for Mise.
   - The only hard requirement for my agent config is that Mise be installed. May create a simple `bootstrap.sh` that downloads/installs the latest version to get things going.
